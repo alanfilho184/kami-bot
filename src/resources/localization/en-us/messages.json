@@ -304,6 +304,19 @@
         "",
         "The result will show the specific insanity terms defined in the database for the chosen type, describing how the character is affected."
     ],
+    "help|link_account-title": "/link_account",
+    "help|link_account-description": [
+        "This command links your Kami website account to your Discord account.",
+        "Command Format: /link_account <code>",
+        "Arguments:",
+        "1. Code: The code shown in the website settings (ex: 'ABCD-1234').",
+        "",
+        "--- How does it work? ---",
+        "When you run the command, the bot sends the code and your Discord account data to the website.",
+        "If the code is valid, you receive a confirmation with the website account name and must return to the website to finish linking.",
+        "If the code is invalid or expired, generate a new code in the website settings and try again.",
+        "If validation is unavailable right now, wait a moment and try again."
+    ],
     "help|sheet_configure_password-title": "/ficha_configurar_senha",
     "help|sheet_configure_password-description": [
         "This command is used to configure or change the access password for a character sheet.",

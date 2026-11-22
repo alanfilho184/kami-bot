@@ -304,6 +304,19 @@
         "",
         "O resultado mostrará os termos específicos de insanidade definidos no banco de dados para o tipo escolhido, descrevendo como o personagem está afetado."
     ],
+    "help|link_account-title": "/vincular",
+    "help|link_account-description": [
+        "Este comando vincula sua conta do site Kami à sua conta do Discord.",
+        "Formato do comando: /vincular <código>",
+        "Argumentos:",
+        "1. Código: O código exibido nas configurações do site (ex: 'ABCD-1234').",
+        "",
+        "--- Como funciona? ---",
+        "Ao executar o comando, o bot envia o código e os dados da sua conta do Discord para o site.",
+        "Se o código for válido, você recebe uma confirmação com o nome da conta do site e deve voltar ao site para concluir o vínculo.",
+        "Se o código estiver inválido ou expirado, gere um novo código nas configurações do site e tente novamente.",
+        "Se a validação estiver indisponível no momento, aguarde alguns instantes e tente novamente."
+    ],
     "help|sheet_configure_password-title": "/ficha_configurar_senha",
     "help|sheet_configure_password-description": [
         "Este comando é usado para configurar ou alterar a senha de acesso de uma ficha de personagem.",
