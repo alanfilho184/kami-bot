@@ -1,6 +1,6 @@
 {
     "name": "kami-bot-http",
-    "version": "5.4.4",
+    "version": "5.5.0",
     "main": "server.js",
     "scripts": {
         "start": "node dist/app.js",

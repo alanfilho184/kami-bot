@@ -12,6 +12,7 @@ import { ButtonStyle, Routes } from 'discord-api-types/v10';
 import { randomUUID } from 'node:crypto';
 import commands from '../../commands';
 import actionHandler from '../../resources/utils/action-handler';
+import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import rest from '../../configs/rest';
 import logger from '../../configs/logger';
 import { Command_Category } from '../../types/enums';
@@ -39,10 +40,7 @@ export default {
             .setColor(parseInt(config.EMBED_COLOR))
             .setTimestamp(Date.now())
             .setFooter({
-                text: localization(language, 'embed|footer', [
-                    { replace: '$version$', value: config.VERSION },
-                    { replace: '$year$', value: new Date().getFullYear().toString() }
-                ])
+                text: buildEmbedFooter()
             });
 
         const tempId = randomUUID();
@@ -107,10 +105,7 @@ export default {
                     .setColor(parseInt(config.EMBED_COLOR))
                     .setTimestamp(Date.now())
                     .setFooter({
-                        text: localization(language, 'embed|footer', [
-                            { replace: '$version$', value: config.VERSION },
-                            { replace: '$year$', value: new Date().getFullYear().toString() }
-                        ])
+                        text: buildEmbedFooter()
                     });
 
                 rest.patch(Routes.webhookMessage(int.application_id, comp.token, msg.id), {

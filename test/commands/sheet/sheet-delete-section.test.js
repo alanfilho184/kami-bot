@@ -182,7 +182,9 @@ describe('/sheet_delete_section confirmacao ($a$) e autocomplete', () => {
         await postCommandAndWaitReply(app, buildComponentInteraction({ componentId: confirmId }));
 
         expect(mockDb.sheets.update).toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Seção apagada com sucesso') })
+        );
     });
 
     it('cancelar desabilita os botoes', async () => {
@@ -245,7 +247,11 @@ describe('/sheet_delete_section guards e pt-br', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        const content = lastWebhookBody(mockRest).content;
+
+        expect(content).toContain('não encontrada');
+        expect(content).toContain('Test Sheet');
+        expect(content).not.toContain('$sheet$');
     });
 
     it('ficha de outro usuario responde not-sheet-owner', async () => {
@@ -257,7 +263,9 @@ describe('/sheet_delete_section guards e pt-br', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Você não é o dono dessa ficha') })
+        );
     });
 
     it('ficha legacy é migrada antes de pedir confirmacao', async () => {

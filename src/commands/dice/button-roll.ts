@@ -1,6 +1,7 @@
 import { EmbedBuilder, ButtonBuilder, ActionRowBuilder } from '@discordjs/builders';
 import { Interaction } from '../../resources/utils/interaction-handler';
 import { validateDiceString } from '../../resources/utils/dice-roller';
+import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import { localization } from '../../resources/localization';
 import { ButtonStyleTypes } from 'discord-interactions';
 import { ButtonStyle } from 'discord-api-types/v10';
@@ -100,10 +101,7 @@ export default {
             .setDescription(localization(language, 'button-roll|description'))
             .setColor(parseInt(config.EMBED_COLOR))
             .setFooter({
-                text: localization(language, 'embed|footer', [
-                    { replace: '$version$', value: config.VERSION },
-                    { replace: '$year$', value: new Date().getFullYear().toString() }
-                ])
+                text: buildEmbedFooter()
             })
             .setTimestamp();
 

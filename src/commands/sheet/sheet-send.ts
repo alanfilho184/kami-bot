@@ -10,18 +10,47 @@ import { similaritySearch } from '../../resources/utils/string-similarity';
 import SheetController from '../../controllers/sheet.controller';
 import rest from '../../configs/rest';
 import logger from '../../configs/logger';
-import { buildSheetSiteUrl, getSiteUrl } from '../../resources/utils/sheet-site';
+import { buildSheetSiteUrl } from '../../resources/utils/sheet-site';
+import { sendSiteAccountOnboarding } from '../../resources/utils/sheet-onboarding';
 import { deactivateIrtSheets, pruneDeadIrtSheets } from '../../resources/utils/irt';
+
+export type SheetTooComplexReason =
+    | 'embeds'
+    | 'fields'
+    | 'total'
+    | 'title'
+    | 'description'
+    | 'field-name'
+    | 'field-value'
+    | 'author'
+    | 'footer';
+
+export type SheetTooComplexDetails = {
+    section?: string;
+    attribute?: string;
+    count?: number;
+    limit?: number;
+};
 
 /**
  * A ficha não cabe nos limites do Discord (embeds, fields ou caracteres).
- * O chamador deve avisar o usuário e, se houver IRT, desativá-lo em vez de
- * tentar enviar um payload que o Discord vai recusar.
+ * O chamador deve avisar o usuário com o motivo e, se houver IRT, desativá-lo
+ * em vez de tentar enviar um payload que o Discord vai recusar.
  */
 export class SheetTooComplexError extends Error {
-    constructor(message: string, options?: { cause?: unknown }) {
-        super(message, options);
+    readonly reason: SheetTooComplexReason;
+    readonly details?: SheetTooComplexDetails;
+
+    constructor(
+        reason: SheetTooComplexReason,
+        message?: string,
+        details?: SheetTooComplexDetails,
+        options?: { cause?: unknown }
+    ) {
+        super(message ?? `Sheet does not fit Discord limits (${reason})`, options);
         this.name = 'SheetTooComplexError';
+        this.reason = reason;
+        this.details = details;
     }
 }
 
@@ -103,47 +132,6 @@ function toImageAttribute(attribute: { name: string; value: string; type: number
     }
 }
 
-function toListAttribute(attribute: Attribute) {
-    let name = `${attribute.name}`;
-    let value = attribute.value as unknown as { items: { name: string; quantity: string | number }[] };
-    let type = Number(attribute.type);
-    let position = Number(attribute.position);
-
-    if (type === Attribute_Type.LIST) {
-        if (name.length > 256) {
-            return `name|overflow|${position}`;
-        }
-
-        let listValue = '';
-
-        const items = Array.isArray(value?.items) ? value.items : [];
-
-        for (let item of items) {
-            listValue += `${item.name} ×${item.quantity}\n`;
-        }
-
-        listValue = listValue.trimEnd();
-
-        // O Discord rejeita field com value vazio. Uma lista vazia ainda é
-        // informação válida da ficha, então mostramos um traço.
-        if (listValue.length === 0) {
-            listValue = '—';
-        }
-
-        if (listValue.length > 1024) {
-            return `value|overflow|${position}`;
-        }
-
-        return {
-            name: name,
-            value: listValue,
-            inline: true
-        };
-    } else {
-        return false;
-    }
-}
-
 function toBarAttribute(attribute: Attribute) {
     let name = `${attribute.name}`;
     const rawValue = attribute.value as unknown as
@@ -183,9 +171,23 @@ const MAX_EMBED_AUTHOR_LENGTH = 256;
 const MAX_EMBED_FOOTER_LENGTH = 2048;
 const MAX_EMBED_TOTAL_LENGTH = 6000;
 
-function assertSheetEmbedLimits(embeds: EmbedBuilder[]): void {
+/** Limites da tabela horizontal (fase 1). Tabelas maiores viram resumo + link. */
+export const TABLE_HORIZONTAL_MAX_COLUMNS = 4;
+export const TABLE_HORIZONTAL_MAX_LINE = 60;
+export const TABLE_CELL_MAX_HORIZONTAL = 32;
+export const TABLE_CELL_MAX_VERTICAL = 96;
+
+/** Tetos de itens exibidos; o restante fica no site (limitação explícita). */
+const MAX_STATUS_ITEMS = 32;
+const MAX_LIST_ITEMS = 100;
+
+function assertSheetEmbedLimits(embeds: EmbedBuilder[]): number {
     if (embeds.length > MAX_EMBEDS) {
-        throw new SheetTooComplexError(`Sheet has ${embeds.length} embeds; Discord allows ${MAX_EMBEDS}`);
+        throw new SheetTooComplexError(
+            'embeds',
+            `Sheet has ${embeds.length} embeds; Discord allows ${MAX_EMBEDS}`,
+            { count: embeds.length, limit: MAX_EMBEDS }
+        );
     }
 
     let totalLength = 0;
@@ -199,23 +201,39 @@ function assertSheetEmbedLimits(embeds: EmbedBuilder[]): void {
         const footerText = data.footer?.text ?? '';
 
         if (fields.length > MAX_FIELDS_PER_EMBED) {
-            throw new SheetTooComplexError(`Embed has ${fields.length} fields; Discord allows ${MAX_FIELDS_PER_EMBED}`);
+            throw new SheetTooComplexError(
+                'fields',
+                `Embed has ${fields.length} fields; Discord allows ${MAX_FIELDS_PER_EMBED}`,
+                { count: fields.length, limit: MAX_FIELDS_PER_EMBED }
+            );
         }
 
         if (title.length > MAX_EMBED_TITLE_LENGTH) {
-            throw new SheetTooComplexError(`Embed title has ${title.length} characters`);
+            throw new SheetTooComplexError('title', `Embed title has ${title.length} characters`, {
+                count: title.length,
+                limit: MAX_EMBED_TITLE_LENGTH
+            });
         }
 
         if (description.length > MAX_EMBED_DESCRIPTION_LENGTH) {
-            throw new SheetTooComplexError(`Embed description has ${description.length} characters`);
+            throw new SheetTooComplexError('description', `Embed description has ${description.length} characters`, {
+                count: description.length,
+                limit: MAX_EMBED_DESCRIPTION_LENGTH
+            });
         }
 
         if (authorName.length > MAX_EMBED_AUTHOR_LENGTH) {
-            throw new SheetTooComplexError(`Embed author has ${authorName.length} characters`);
+            throw new SheetTooComplexError('author', `Embed author has ${authorName.length} characters`, {
+                count: authorName.length,
+                limit: MAX_EMBED_AUTHOR_LENGTH
+            });
         }
 
         if (footerText.length > MAX_EMBED_FOOTER_LENGTH) {
-            throw new SheetTooComplexError(`Embed footer has ${footerText.length} characters`);
+            throw new SheetTooComplexError('footer', `Embed footer has ${footerText.length} characters`, {
+                count: footerText.length,
+                limit: MAX_EMBED_FOOTER_LENGTH
+            });
         }
 
         totalLength += title.length + description.length + authorName.length + footerText.length;
@@ -225,11 +243,17 @@ function assertSheetEmbedLimits(embeds: EmbedBuilder[]): void {
             const value = field.value ?? '';
 
             if (name.length < 1 || name.length > MAX_EMBED_TITLE_LENGTH) {
-                throw new SheetTooComplexError(`Embed field name has ${name.length} characters`);
+                throw new SheetTooComplexError('field-name', `Embed field name has ${name.length} characters`, {
+                    count: name.length,
+                    limit: MAX_EMBED_TITLE_LENGTH
+                });
             }
 
             if (value.length < 1 || value.length > MAX_FIELD_LENGTH) {
-                throw new SheetTooComplexError(`Embed field value has ${value.length} characters`);
+                throw new SheetTooComplexError('field-value', `Embed field value has ${value.length} characters`, {
+                    count: value.length,
+                    limit: MAX_FIELD_LENGTH
+                });
             }
 
             totalLength += name.length + value.length;
@@ -238,13 +262,78 @@ function assertSheetEmbedLimits(embeds: EmbedBuilder[]): void {
 
     if (totalLength > MAX_EMBED_TOTAL_LENGTH) {
         throw new SheetTooComplexError(
-            `Sheet has ${totalLength} embed characters; Discord allows ${MAX_EMBED_TOTAL_LENGTH}`
+            'total',
+            `Sheet has ${totalLength} embed characters; Discord allows ${MAX_EMBED_TOTAL_LENGTH}`,
+            { count: totalLength, limit: MAX_EMBED_TOTAL_LENGTH }
         );
     }
+
+    return totalLength;
 }
 
 function toTextValue(value: unknown): string {
     return value === null || value === undefined ? '' : String(value);
+}
+
+/**
+ * Pré-valida os limites que o EmbedBuilder recusaria ao montar título,
+ * descrição e author. Sem isso o erro chegava como fallback genérico (motivo
+ * 'embeds' sem contagem) e a mensagem não dizia qual campo estourou.
+ */
+function assertSheetSourceLimits(sheet: Sheet, sections: Sheet_Section[]): void {
+    for (const section of sections) {
+        if (!section || typeof section !== 'object') {
+            continue;
+        }
+
+        const title = toTextValue(section.name);
+
+        if (title.length > MAX_EMBED_TITLE_LENGTH) {
+            throw new SheetTooComplexError('title', `Section title has ${title.length} characters`, {
+                count: title.length,
+                limit: MAX_EMBED_TITLE_LENGTH
+            });
+        }
+
+        const sectionType = Number(section.type);
+
+        if (sectionType === Section_Type.DESCRIPTION) {
+            const attributes = Array.isArray(section.attributes) ? section.attributes : [];
+            const description = attributes
+                .filter(attribute => Number(attribute.type) === Attribute_Type.TEXT)
+                .map(attribute => toTextValue(attribute.value).trim())
+                .filter(text => text.length > 0)
+                .join('\n\n');
+
+            if (description.length > MAX_EMBED_DESCRIPTION_LENGTH) {
+                throw new SheetTooComplexError(
+                    'description',
+                    `Section description has ${description.length} characters`,
+                    { count: description.length, limit: MAX_EMBED_DESCRIPTION_LENGTH }
+                );
+            }
+        } else if (sectionType === Section_Type.HEADER) {
+            const header = getHeaderInfo(sheet, section);
+            const description = header?.subtitle ? toTextValue(header.subtitle.value) : '';
+
+            if (description.length > MAX_EMBED_DESCRIPTION_LENGTH) {
+                throw new SheetTooComplexError(
+                    'description',
+                    `Section description has ${description.length} characters`,
+                    { count: description.length, limit: MAX_EMBED_DESCRIPTION_LENGTH }
+                );
+            }
+
+            const author = header?.title ? toTextValue(header.title.value).trim() : '';
+
+            if (author.length > MAX_EMBED_AUTHOR_LENGTH) {
+                throw new SheetTooComplexError('author', `Section author has ${author.length} characters`, {
+                    count: author.length,
+                    limit: MAX_EMBED_AUTHOR_LENGTH
+                });
+            }
+        }
+    }
 }
 
 /**
@@ -266,6 +355,14 @@ function safeImageUrl(value: unknown): string | null {
     } catch {
         return null;
     }
+}
+
+/**
+ * Neutraliza markdown no rótulo de um link `[label](url)`: `]`, `[`, `(` e `)`
+ * fechariam o link e permitiriam injetar uma URL diferente da imagem.
+ */
+function escapeLinkLabel(label: string): string {
+    return `${label}`.replace(/([\[\]()])/g, '\\$1');
 }
 
 function truncateLines(lines: string[], maxLength: number): { text: string; count: number; truncated: boolean } {
@@ -323,150 +420,378 @@ function getHeaderInfo(
     return resolved;
 }
 
-export function getSheetSiteUrl(sheet: Sheet): string | null {
-    if (sheet.user?.has_site_account !== true) {
-        return null;
-    }
-
+export function getSheetSiteUrl(sheet: Sheet): string {
+    // O site já trata ficha privada (pede login/senha); o link é sempre útil,
+    // mesmo para quem ainda não tem conta.
     return buildSheetSiteUrl(sheet);
 }
 
 /**
- * Mensagem usada quando a ficha não cabe no Discord. Prefere a URL da ficha
- * no site; se o dono não tiver conta no site, aponta para a home do Kami.
+ * Linha com o botão de link para a ficha no site. O link do author do embed
+ * só fica evidente no hover; o botão é o CTA visível de toda resposta de
+ * ficha. Botões extras entram na mesma linha (ex.: desativar sincronização).
  */
-export function buildSheetTooComplexContent(sheet: Sheet, language: Available_Languages): string {
-    const url = getSheetSiteUrl(sheet) ?? getSiteUrl();
+export function buildSheetLinkRow(
+    siteUrl: string,
+    language: Available_Languages,
+    extraButtons: ButtonBuilder[] = []
+): ActionRowBuilder<ButtonBuilder> {
+    const linkButton = new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setURL(siteUrl)
+        .setLabel(localization(language, 'sheet-send|open-site-button'));
+
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(linkButton, ...extraButtons);
+}
+
+const TOO_COMPLEX_REASON_KEYS: Record<SheetTooComplexReason, string> = {
+    embeds: 'sheet-send|too-complex-embeds',
+    fields: 'sheet-send|too-complex-fields',
+    total: 'sheet-send|too-complex-total',
+    title: 'sheet-send|too-complex-title',
+    description: 'sheet-send|too-complex-description',
+    'field-name': 'sheet-send|too-complex-field-name',
+    'field-value': 'sheet-send|too-complex-field-value',
+    author: 'sheet-send|too-complex-author',
+    footer: 'sheet-send|too-complex-footer'
+};
+
+/**
+ * Mensagem usada quando a ficha não cabe no Discord. Sempre inclui a URL da
+ * ficha no site e, quando o erro informa o motivo com contagem real, diz qual
+ * limite estourou. Sem contagem/limite não há mensagem específica: o texto
+ * genérico evita placeholders soltos ("?").
+ */
+export function buildSheetTooComplexContent(
+    sheet: Sheet,
+    language: Available_Languages,
+    error?: SheetTooComplexError
+): string {
+    const url = getSheetSiteUrl(sheet);
+    const details = error?.details;
+
+    if (error && details?.count !== undefined && details?.limit !== undefined) {
+        const specific = localization(language, TOO_COMPLEX_REASON_KEYS[error.reason], [
+            { replace: '$url$', value: url },
+            { replace: '$count$', value: details.count },
+            { replace: '$limit$', value: details.limit }
+        ]);
+
+        if (specific !== 'Localization error') {
+            return specific;
+        }
+    }
 
     return localization(language, 'sheet-send|too-complex', [{ replace: '$url$', value: url }]);
 }
 
-function toStatusAttribute(
+function clipFieldName(name: string, suffix = '', onTruncate?: () => void): string {
+    const budget = MAX_EMBED_TITLE_LENGTH - suffix.length;
+    const base = name.length > budget ? `${name.slice(0, Math.max(0, budget - 1))}…` : name;
+
+    if (base !== name) {
+        onTruncate?.();
+    }
+
+    return `${base}${suffix}`;
+}
+
+const embedFieldCounts = new WeakMap<object, number>();
+
+/**
+ * Conta os fields adicionados por embed antes de chamar o builder. O
+ * EmbedBuilder lança um erro genérico no 26º field; assim o chamador recebe
+ * um SheetTooComplexError com motivo e contagem.
+ */
+function addFieldChecked(
+    embed: EmbedBuilder,
+    field: { name: string; value: string; inline?: boolean }
+): void {
+    const count = (embedFieldCounts.get(embed) ?? 0) + 1;
+
+    if (count > MAX_FIELDS_PER_EMBED) {
+        throw new SheetTooComplexError(
+            'fields',
+            `Embed has ${count} fields; Discord allows ${MAX_FIELDS_PER_EMBED}`,
+            { count, limit: MAX_FIELDS_PER_EMBED }
+        );
+    }
+
+    embedFieldCounts.set(embed, count);
+    embed.addFields(field);
+}
+
+/**
+ * Adiciona as linhas em um ou mais fields de até 1024 caracteres. Fields
+ * vazios são omitidos e, quando há mais de um bloco, o nome recebe (1/2).
+ * `onTruncate` é chamado quando uma linha sozinha precisa ser cortada, para o
+ * chamador registrar a limitação (aviso + onboarding).
+ */
+export function addChunkedFields(
+    embed: EmbedBuilder,
+    name: string,
+    lines: string[],
+    onTruncate?: () => void
+): number {
+    const clean = lines.map(line => line.trimEnd()).filter(line => line.length > 0);
+
+    if (clean.length === 0) {
+        return 0;
+    }
+
+    const chunks: string[] = [];
+    let current = '';
+
+    for (const line of clean) {
+        if (line.length > MAX_FIELD_LENGTH) {
+            if (current.length > 0) {
+                chunks.push(current);
+                current = '';
+            }
+
+            chunks.push(`${line.slice(0, MAX_FIELD_LENGTH - 1)}…`);
+            onTruncate?.();
+            continue;
+        }
+
+        const next = current.length > 0 ? `${current}\n${line}` : line;
+
+        if (next.length > MAX_FIELD_LENGTH) {
+            chunks.push(current);
+            current = line;
+        } else {
+            current = next;
+        }
+    }
+
+    if (current.length > 0) {
+        chunks.push(current);
+    }
+
+    chunks.forEach((chunk, index) => {
+        const suffix = chunks.length > 1 ? ` (${index + 1}/${chunks.length})` : '';
+
+        addFieldChecked(embed, {
+            name: clipFieldName(name, suffix, onTruncate),
+            value: chunk,
+            inline: false
+        });
+    });
+
+    return chunks.length;
+}
+
+function addStatusAttribute(
+    embed: EmbedBuilder,
     attribute: Attribute,
-    language: Available_Languages
-): { field: { name: string; value: string; inline: boolean }; truncated: boolean } | null {
+    language: Available_Languages,
+    onTruncate?: () => void
+): { found: boolean; truncated: boolean } {
     const value = attribute.value as Sheet_Status_Value;
     const items = Array.isArray(value?.items) ? value.items : [];
 
     if (items.length === 0) {
-        return null;
+        return { found: false, truncated: false };
     }
 
-    const lines = items.map(item => {
+    const visible = items.slice(0, MAX_STATUS_ITEMS);
+    const lines = visible.map(item => {
         const state = localization(language, item.active ? 'sheet-send|status-active' : 'sheet-send|status-inactive');
         const name = toTextValue(item.name).replace(/\r?\n/g, ' ');
 
         return `${item.active ? '●' : '○'} ${name} (${state})`;
     });
-    const result = truncateLines(lines, MAX_FIELD_LENGTH);
 
-    return {
-        field: {
-            name: attribute.name,
-            value: result.text,
-            inline: false
-        },
-        truncated: result.truncated
-    };
+    addChunkedFields(embed, attribute.name, lines, onTruncate);
+
+    return { found: true, truncated: items.length > MAX_STATUS_ITEMS };
 }
 
-function toTableAttribute(attribute: Attribute): {
-    field: { name: string; value: string; inline: boolean };
-    truncated: boolean;
-} | null {
+function sanitizeTableCell(cell: unknown, maxLength: number, onTruncate?: () => void): string {
+    // Dentro de code block, ` fecharia o bloco e | quebraria a coluna: troca os
+    // dois por equivalentes visuais antes de cortar o tamanho.
+    let text = toTextValue(cell)
+        .replace(/\r?\n/g, ' ')
+        .replace(/`/g, "'")
+        .replace(/\|/g, '¦')
+        .trim();
+
+    if (text.length > maxLength) {
+        text = `${text.slice(0, Math.max(0, maxLength - 1))}…`;
+        onTruncate?.();
+    }
+
+    return text;
+}
+
+/**
+ * Tabela fase 1: só na horizontal e só até 4 colunas/linha curta. Fora disso
+ * o embed mostra um resumo com contagem + link; a tabela completa fica no site.
+ * Retorna `true` quando o render precisou de mais de um bloco ou omitiu linhas.
+ */
+function addTableAttribute(
+    embed: EmbedBuilder,
+    attribute: Attribute,
+    language: Available_Languages,
+    siteUrl: string,
+    onTruncate?: () => void
+): { found: boolean; wide: boolean; split: boolean } {
     const value = attribute.value as Sheet_Table_Value;
     const columns = Array.isArray(value?.columns) ? value.columns.map(column => toTextValue(column)) : [];
     const rows = Array.isArray(value?.rows) ? value.rows : [];
 
     if (columns.length === 0) {
-        return null;
+        return { found: false, wide: false, split: false };
     }
 
-    const sanitize = (cell: unknown): string => toTextValue(cell).replace(/\r?\n/g, ' ').replace(/```/g, '` ` `');
+    const cellLength = TABLE_CELL_MAX_HORIZONTAL;
+    const header = columns.map(column => sanitizeTableCell(column, cellLength, onTruncate)).join(' | ');
+    const renderedRows = rows.map(row =>
+        columns
+            .map((_, index) => sanitizeTableCell(Array.isArray(row) ? row[index] : '', cellLength, onTruncate))
+            .join(' | ')
+    );
+    const tooWide =
+        columns.length > TABLE_HORIZONTAL_MAX_COLUMNS ||
+        header.length > TABLE_HORIZONTAL_MAX_LINE ||
+        renderedRows.some(line => line.length > TABLE_HORIZONTAL_MAX_LINE);
 
-    const lines = ['```', columns.map(sanitize).join(' | ')];
-    let truncated = false;
+    if (tooWide) {
+        addFieldChecked(embed, {
+            name: clipFieldName(attribute.name, '', onTruncate),
+            value: localization(language, 'sheet-send|table-summary', [
+                { replace: '$columns$', value: columns.length },
+                { replace: '$rows$', value: rows.length },
+                { replace: '$url$', value: `[${localization(language, 'sheet-send|site-open')}](${siteUrl})` }
+            ]),
+            inline: false
+        });
 
-    for (const row of rows) {
-        const line = columns.map((_, index) => sanitize(Array.isArray(row) ? row[index] : '')).join(' | ');
+        return { found: true, wide: true, split: false };
+    }
 
-        if ([...lines, line, '```'].join('\n').length > MAX_FIELD_LENGTH) {
-            truncated = true;
-            break;
+    if (renderedRows.length === 0) {
+        addFieldChecked(embed, {
+            name: clipFieldName(attribute.name, '', onTruncate),
+            value: ['```', header, '```'].join('\n'),
+            inline: false
+        });
+
+        return { found: true, wide: false, split: false };
+    }
+
+    const fenceReserve = ('```\n' + header + '\n```').length + 1;
+    const bodyBudget = MAX_FIELD_LENGTH - fenceReserve;
+    const chunks: string[][] = [];
+    let current: string[] = [];
+    let used = 0;
+
+    for (const line of renderedRows) {
+        const cost = line.length + 1;
+
+        if (used + cost > bodyBudget && current.length > 0) {
+            chunks.push(current);
+            current = [];
+            used = 0;
         }
 
-        lines.push(line);
+        current.push(line);
+        used += cost;
     }
 
-    lines.push('```');
-    const result = truncateLines(lines, MAX_FIELD_LENGTH);
+    if (current.length > 0) {
+        chunks.push(current);
+    }
 
-    return {
-        field: {
-            name: attribute.name,
-            value: result.text,
+    let omitted = 0;
+    // Reserva espaço para a nota de linhas omitidas e para o field de
+    // limitações ("Exibição limitada"), que entram no mesmo embed.
+    const maxChunks = MAX_FIELDS_PER_EMBED - 2;
+
+    if (chunks.length > maxChunks) {
+        omitted = chunks.slice(maxChunks).reduce((total, chunk) => total + chunk.length, 0);
+        chunks.length = maxChunks;
+    }
+
+    chunks.forEach((chunk, index) => {
+        const suffix = chunks.length > 1 ? ` (${index + 1}/${chunks.length})` : '';
+
+        addFieldChecked(embed, {
+            name: clipFieldName(attribute.name, suffix, onTruncate),
+            value: ['```', header, ...chunk, '```'].join('\n'),
             inline: false
-        },
-        truncated: truncated || result.truncated
-    };
+        });
+    });
+
+    if (omitted > 0) {
+        addFieldChecked(embed, {
+            name: clipFieldName(attribute.name, '', onTruncate),
+            value: localization(language, 'sheet-send|table-omitted', [
+                { replace: '$count$', value: omitted },
+                { replace: '$url$', value: `[${localization(language, 'sheet-send|site-open')}](${siteUrl})` }
+            ]),
+            inline: false
+        });
+    }
+
+    return { found: true, wide: false, split: chunks.length > 1 || omitted > 0 };
 }
 
-function toGalleryAttribute(
+function addGalleryAttribute(
+    embed: EmbedBuilder,
     section: Sheet_Section,
-    language: Available_Languages
-): {
-    thumbnail: string;
-    field: { name: string; value: string; inline: boolean };
-    extra: number;
-} | null {
+    language: Available_Languages,
+    onTruncate?: () => void
+): { added: boolean; extra: number } {
     const images = section.attributes
         .filter(attribute => Number(attribute.type) === Attribute_Type.IMAGE)
         .map(attribute => ({ attribute, url: safeImageUrl(attribute.value) }))
         .filter((image): image is { attribute: Attribute; url: string } => image.url !== null);
 
     if (images.length === 0) {
-        return null;
+        return { added: false, extra: 0 };
     }
 
-    const lines = images.map((image, index) => {
-        const label = image.attribute.name || `Imagem ${index + 1}`;
-        return `[${label}](${image.url})`;
-    });
-    const result = truncateLines(lines, MAX_FIELD_LENGTH);
+    // A primeira imagem vira thumbnail; as demais viram links divididos.
+    embed.setThumbnail(images[0].url);
 
-    return {
-        thumbnail: images[0].url,
-        field: {
-            name: localization(language, 'sheet-send|gallery-title'),
-            value: result.text,
-            inline: false
-        },
-        extra: images.length - result.count
-    };
+    const lines = images.slice(1).map((image, index) => {
+        const label = image.attribute.name || `Imagem ${index + 2}`;
+
+        return `[${escapeLinkLabel(label)}](${image.url})`;
+    });
+
+    if (lines.length > 0) {
+        addChunkedFields(embed, localization(language, 'sheet-send|gallery-title'), lines, onTruncate);
+    }
+
+    return { added: true, extra: images.length - 1 };
 }
 
 function buildLimitedField(
     features: string[],
     language: Available_Languages,
-    siteUrl: string | null
-): { name: string; value: string; inline: boolean } | null {
+    siteUrl: string
+): { field: { name: string; value: string; inline: boolean }; truncated: boolean } | null {
     const unique = [...new Set(features.filter(Boolean))];
 
     if (unique.length === 0) {
         return null;
     }
 
-    const link = siteUrl ?? getSiteUrl();
     const linkLabel = localization(language, 'sheet-send|site-open');
     const header = localization(language, 'sheet-send|limited-description', [
-        { replace: '$url$', value: `[${linkLabel}](${link})` }
+        { replace: '$url$', value: `[${linkLabel}](${siteUrl})` }
     ]);
-    const value = truncateLines([header, ...unique], MAX_FIELD_LENGTH).text;
+    const value = truncateLines([header, ...unique], MAX_FIELD_LENGTH);
 
     return {
-        name: localization(language, 'sheet-send|limited-title'),
-        value,
-        inline: false
+        field: {
+            name: localization(language, 'sheet-send|limited-title'),
+            value: value.text,
+            inline: false
+        },
+        truncated: value.truncated
     };
 }
 
@@ -554,13 +879,23 @@ export default {
 
         sheet.user = int.kami_user!;
 
-        let embeds: EmbedBuilder[];
+        const siteUrl = getSheetSiteUrl(sheet);
+
+        let render: SheetRender;
 
         try {
-            embeds = createSheetEmbed(sheet, language);
+            render = createSheetRender(sheet, language);
         } catch (err) {
             if (err instanceof SheetTooComplexError) {
-                const content = buildSheetTooComplexContent(sheet, language);
+                const content = buildSheetTooComplexContent(sheet, language, err);
+
+                logger.warn('Sheet is too complex for Discord.', {
+                    event: 'sheet.render.too_complex',
+                    sheet_id: sheet.id,
+                    reason: err.reason,
+                    count: err.details?.count,
+                    limit: err.details?.limit
+                });
 
                 // Se a ficha já tinha mensagens sincronizadas, elas não podem
                 // continuar apontando para uma ficha que não cabe no Discord.
@@ -577,11 +912,25 @@ export default {
                     });
                 }
 
-                return int.reply({ content });
+                await int.reply({ content, components: [buildSheetLinkRow(siteUrl, language)] });
+                await sendSiteAccountOnboarding(int, sheet, language, { blocked: true });
+
+                return;
             }
 
             throw err;
         }
+
+        if (render.limitations.truncated) {
+            logger.info('Sheet render is limited on Discord.', {
+                event: 'sheet.render.limited',
+                sheet_id: sheet.id,
+                count: render.limitations.reasons.length,
+                total_length: render.limitations.totalLength
+            });
+        }
+
+        const embeds = render.embeds;
 
         if (keepSync) {
             const irtLimit = int.kami_user?.is_premium ? null : 3;
@@ -602,9 +951,14 @@ export default {
             }
 
             const msg = (await int.reply({
-                embeds: embeds
+                embeds: embeds,
+                components: [buildSheetLinkRow(siteUrl, language)]
             })) as { id: string; channel_id?: string; webhook_id: string };
             const channelId = msg.channel_id ?? int.channel_id;
+
+            await sendSiteAccountOnboarding(int, sheet, language, {
+                limited: render.limitations.truncated
+            });
 
             let createResult: 'created' | 'limit';
 
@@ -672,8 +1026,9 @@ export default {
                 .setLabel(localization(language, 'sheet-send|deactivate-irt-button'))
                 .setStyle(ButtonStyle.Secondary);
 
-            const actionRow = new ActionRowBuilder();
-            actionRow.addComponents(deactivateIrtButton);
+            // Link da ficha e desativar na mesma linha: a sincronização
+            // substitui os componentes enviados no reply.
+            const actionRow = buildSheetLinkRow(siteUrl, language, [deactivateIrtButton]);
 
             await rest
                 .patch(Routes.channelMessage(channelId, msg.id), {
@@ -700,7 +1055,12 @@ export default {
                           content: localization(language, 'sheet-send|sync-only-guild')
                       }
                     : {}),
-                embeds: embeds
+                embeds: embeds,
+                components: [buildSheetLinkRow(siteUrl, language)]
+            });
+
+            await sendSiteAccountOnboarding(int, sheet, language, {
+                limited: render.limitations.truncated
             });
         }
     },
@@ -737,6 +1097,8 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
     const embeds: EmbedBuilder[] = [];
     const limitedFeatures: string[] = [];
     const legacyDescription = { value: '' };
+    const siteUrl = getSheetSiteUrl(sheet);
+    const pendingImageLinks = new Map<EmbedBuilder, string[]>();
 
     if (sheet.legacy === true) {
         const rawLegacyAttributes = sheet.attributes as unknown;
@@ -791,8 +1153,32 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
     const rawSections = (sheet.attributes as { sections?: unknown } | null | undefined)?.sections;
     const sections: Sheet_Section[] = Array.isArray(rawSections) ? (rawSections as Sheet_Section[]) : [];
 
+    assertSheetSourceLimits(sheet, sections);
+
     const addStandardAttribute = (embed: EmbedBuilder, attribute: Attribute): void => {
         let processedAttribute: false | string | { name: string; value: string; inline?: boolean } = false;
+
+        if (Number(attribute.type) === Attribute_Type.LIST) {
+            const listValue = attribute.value as unknown as { items?: { name: string; quantity: string | number }[] };
+            const items = Array.isArray(listValue?.items) ? listValue.items : [];
+            const visible = items.slice(0, MAX_LIST_ITEMS);
+            const lines =
+                visible.length > 0
+                    ? visible.map(item =>
+                          `${toTextValue(item.name).replace(/\r?\n/g, ' ')} ×${toTextValue(item.quantity)}`
+                      )
+                    : ['—'];
+
+            if (items.length > MAX_LIST_ITEMS) {
+                limitedFeatures.push(localization(language, 'sheet-send|list-truncated'));
+            }
+
+            addChunkedFields(embed, attribute.name, lines, () => {
+                limitedFeatures.push(localization(language, 'sheet-send|list-truncated'));
+            });
+
+            return;
+        }
 
         switch (Number(attribute.type)) {
             case Attribute_Type.TEXT:
@@ -808,9 +1194,8 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
                 processedAttribute = toImageAttribute(attribute);
                 break;
             case Attribute_Type.LIST:
-                // @ts-ignore
-                processedAttribute = toListAttribute(attribute);
-                break;
+                // LIST é tratada acima, com chunking próprio.
+                return;
             case Attribute_Type.BAR:
                 // @ts-ignore
                 processedAttribute = toBarAttribute(attribute);
@@ -842,7 +1227,7 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
                       ? 'sheet-send|value-invalid'
                       : 'sheet-send|value-overflow';
 
-            embed.addFields({
+            addFieldChecked(embed, {
                 name: 'Erro',
                 value: localization(language, key, [{ replace: '$position$', value: position }])
             });
@@ -870,20 +1255,28 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
             // @ts-ignore
             const thumbnail = safeImageUrl(processedAttribute.thumbnail?.url ?? processedAttribute.value);
 
-            if (thumbnail) {
-                embed.setThumbnail(thumbnail);
-            } else {
+            if (!thumbnail) {
                 limitedFeatures.push(
                     localization(language, 'sheet-send|missing-attribute', [
                         { replace: '$attribute$', value: attribute.name }
                     ])
                 );
+            } else if (embed.toJSON().thumbnail?.url) {
+                // A primeira imagem vira thumbnail; as seguintes vão para um
+                // field de links para não sumirem do render.
+                const links = pendingImageLinks.get(embed) ?? [];
+                const label = attribute.name || `Imagem ${links.length + 2}`;
+
+                links.push(`[${escapeLinkLabel(label)}](${thumbnail})`);
+                pendingImageLinks.set(embed, links);
+            } else {
+                embed.setThumbnail(thumbnail);
             }
 
             return;
         }
 
-        embed.addFields(processedAttribute);
+        addFieldChecked(embed, processedAttribute);
     };
 
     for (const rawSection of sections) {
@@ -901,13 +1294,12 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
         embed.setColor(parseInt(config.EMBED_COLOR));
 
         if (sectionType === Section_Type.DESCRIPTION) {
-            const description = section.attributes.find(attribute => Number(attribute.type) === Attribute_Type.TEXT);
+            const texts = section.attributes
+                .filter(attribute => Number(attribute.type) === Attribute_Type.TEXT)
+                .map(attribute => toTextValue(attribute.value).trim())
+                .filter(text => text.length > 0);
 
-            if (description) {
-                embed.setDescription(toTextValue(description.value));
-            } else {
-                embed.setDescription(localization(language, 'sheet-send|empty-section'));
-            }
+            embed.setDescription(texts.length > 0 ? texts.join('\n\n') : localization(language, 'sheet-send|empty-section'));
         } else if (sectionType === Section_Type.HEADER) {
             const header = getHeaderInfo(sheet, section);
 
@@ -936,11 +1328,13 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
             const statusAttribute = section.attributes.find(
                 attribute => Number(attribute.type) === Attribute_Type.STATUS
             );
-            const status = statusAttribute ? toStatusAttribute(statusAttribute, language) : null;
+                const status = statusAttribute
+                ? addStatusAttribute(embed, statusAttribute, language, () => {
+                      limitedFeatures.push(localization(language, 'sheet-send|status-truncated'));
+                  })
+                : { found: false, truncated: false };
 
-            if (status) {
-                embed.addFields(status.field);
-
+            if (status.found) {
                 if (status.truncated) {
                     limitedFeatures.push(localization(language, 'sheet-send|status-truncated'));
                 }
@@ -948,12 +1342,11 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
                 embed.setDescription(localization(language, 'sheet-send|empty-section'));
             }
         } else if (sectionType === Section_Type.GALLERY) {
-            const gallery = toGalleryAttribute(section, language);
+            const gallery = addGalleryAttribute(embed, section, language, () => {
+                limitedFeatures.push(localization(language, 'sheet-send|field-truncated'));
+            });
 
-            if (gallery) {
-                embed.setThumbnail(gallery.thumbnail);
-                embed.addFields(gallery.field);
-
+            if (gallery.added) {
                 if (gallery.extra > 0) {
                     limitedFeatures.push(
                         localization(language, 'sheet-send|gallery-more', [
@@ -968,13 +1361,17 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
             const tableAttribute = section.attributes.find(
                 attribute => Number(attribute.type) === Attribute_Type.TABLE
             );
-            const table = tableAttribute ? toTableAttribute(tableAttribute) : null;
+            const table = tableAttribute
+                ? addTableAttribute(embed, tableAttribute, language, siteUrl, () => {
+                      limitedFeatures.push(localization(language, 'sheet-send|field-truncated'));
+                  })
+                : { found: false, wide: false, split: false };
 
-            if (table) {
-                embed.addFields(table.field);
-
-                if (table.truncated) {
+            if (table.found) {
+                if (table.wide) {
                     limitedFeatures.push(localization(language, 'sheet-send|table-truncated'));
+                } else if (table.split) {
+                    limitedFeatures.push(localization(language, 'sheet-send|table-split'));
                 }
             } else {
                 embed.setDescription(localization(language, 'sheet-send|empty-section'));
@@ -985,14 +1382,23 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
             }
         } else {
             limitedFeatures.push(
-                localization(language, 'sheet-send|missing-attribute', [
-                    { replace: '$attribute$', value: section.name }
+                localization(language, 'sheet-send|unknown-section', [
+                    { replace: '$section$', value: section.name }
                 ])
             );
 
             for (const attribute of section.attributes) {
                 addStandardAttribute(embed, attribute);
             }
+        }
+
+        const imageLinks = pendingImageLinks.get(embed);
+
+        if (imageLinks && imageLinks.length > 0) {
+            addChunkedFields(embed, localization(language, 'sheet-send|gallery-title'), imageLinks, () => {
+                limitedFeatures.push(localization(language, 'sheet-send|field-truncated'));
+            });
+            pendingImageLinks.delete(embed);
         }
 
         embeds.push(embed);
@@ -1016,11 +1422,35 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
         );
     }
 
-    const siteUrl = getSheetSiteUrl(sheet);
+    if (embeds.length > MAX_EMBEDS) {
+        const omitted = embeds.length - (MAX_EMBEDS - 1);
+        const summary = new EmbedBuilder()
+            .setTitle(localization(language, 'sheet-send|more-sections-title'))
+            .setDescription(
+                localization(language, 'sheet-send|more-sections', [{ replace: '$count$', value: omitted }])
+            )
+            .setColor(parseInt(config.EMBED_COLOR));
+
+        embeds.splice(MAX_EMBEDS - 1, embeds.length - (MAX_EMBEDS - 1), summary);
+
+        // O resumo diz quantas seções ficaram de fora, mas o bloco de
+        // limitações é o que o onboarding usa para saber que houve corte.
+        limitedFeatures.push(
+            localization(language, 'sheet-send|more-sections', [{ replace: '$count$', value: omitted }])
+        );
+    }
+
     const limitedField = buildLimitedField(limitedFeatures, language, siteUrl);
+    const reasons = [...new Set(limitedFeatures.filter(Boolean))];
 
     if (limitedField) {
-        embeds[0].addFields(limitedField);
+        addFieldChecked(embeds[0], limitedField.field);
+
+        if (limitedField.truncated) {
+            // O próprio bloco de limitações foi cortado; sem o motivo a ficha
+            // ficaria silenciosamente incompleta (sem aviso/onboarding).
+            reasons.push(localization(language, 'sheet-send|field-truncated'));
+        }
     }
 
     if (sheet.legacy) {
@@ -1067,38 +1497,56 @@ function createSheetEmbedInternal(sheet: Sheet, language: Available_Languages) {
         });
     }
 
-    if (embeds.length > MAX_EMBEDS) {
-        const omitted = embeds.length - (MAX_EMBEDS - 1);
-        const summary = new EmbedBuilder()
-            .setTitle(localization(language, 'sheet-send|more-sections-title'))
-            .setDescription(
-                localization(language, 'sheet-send|more-sections', [{ replace: '$count$', value: omitted }])
-            )
-            .setColor(parseInt(config.EMBED_COLOR));
-
-        embeds.splice(MAX_EMBEDS - 1, embeds.length - (MAX_EMBEDS - 1), summary);
-    }
-
-    return embeds;
+    return { embeds, reasons: [...new Set(reasons.filter(Boolean))] };
 }
 
-function createSheetEmbed(sheet: Sheet, language: Available_Languages): EmbedBuilder[] {
+export type SheetRenderLimitations = {
+    truncated: boolean;
+    reasons: string[];
+    totalLength: number;
+};
+
+export type SheetRender = {
+    embeds: EmbedBuilder[];
+    limitations: SheetRenderLimitations;
+};
+
+function createSheetRenderInternal(sheet: Sheet, language: Available_Languages): {
+    embeds: EmbedBuilder[];
+    reasons: string[];
+} {
     try {
-        const embeds = createSheetEmbedInternal(sheet, language);
-
-        assertSheetEmbedLimits(embeds);
-
-        return embeds;
+        return createSheetEmbedInternal(sheet, language);
     } catch (err) {
         if (err instanceof SheetTooComplexError) {
             throw err;
         }
 
         // O EmbedBuilder lança para título/author/description/fields fora dos
-        // limites do Discord. Para o chamador, tudo isso significa a mesma
-        // coisa: a ficha não cabe no Discord.
-        throw new SheetTooComplexError('Sheet does not fit Discord embed limits', { cause: err });
+        // limites do Discord. Sem saber qual campo, tratamos como embed geral;
+        // o chamador ainda recebe motivo + link no site.
+        throw new SheetTooComplexError('embeds', 'Sheet does not fit Discord embed limits', undefined, {
+            cause: err
+        });
     }
+}
+
+export function createSheetRender(sheet: Sheet, language: Available_Languages): SheetRender {
+    const render = createSheetRenderInternal(sheet, language);
+    const totalLength = assertSheetEmbedLimits(render.embeds);
+
+    return {
+        embeds: render.embeds,
+        limitations: {
+            truncated: render.reasons.length > 0,
+            reasons: render.reasons,
+            totalLength
+        }
+    };
+}
+
+function createSheetEmbed(sheet: Sheet, language: Available_Languages): EmbedBuilder[] {
+    return createSheetRender(sheet, language).embeds;
 }
 
 export { createSheetEmbed };

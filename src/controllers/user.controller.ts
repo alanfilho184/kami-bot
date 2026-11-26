@@ -93,19 +93,6 @@ export default class UserController {
         ) as (User & User_Config) | null;
     }
 
-    static async getByUsername(username: string): Promise<User | null> {
-        return toUser(
-            await db.users.findUnique({
-                where: {
-                    username: username
-                },
-                include: {
-                    user_config: true
-                }
-            })
-        );
-    }
-
     static async getByEmail(email: string): Promise<User | null> {
         return toUser(
             await db.users.findUnique({
@@ -132,18 +119,27 @@ export default class UserController {
         ) as (User & User_Config) | null;
     }
 
-    static async searchByUsername(username: string): Promise<User | null> {
-        return toUser(
-            await db.users.findFirst({
+    /**
+     * Busca exata (case-insensitive) por username. Como o username deixou de
+     * ser único, devolve até 2 candidatos para o chamador decidir entre 0, 1
+     * ou vários — nunca escolhe sozinho entre nomes duplicados.
+     */
+    static async findByUsername(username: string): Promise<User[]> {
+        return toUserArray(
+            await db.users.findMany({
                 where: {
                     username: {
-                        contains: username,
+                        equals: username,
                         mode: 'insensitive'
                     }
                 },
                 include: {
                     user_config: true
-                }
+                },
+                orderBy: {
+                    id: 'asc'
+                },
+                take: 2
             })
         );
     }
@@ -157,6 +153,17 @@ export default class UserController {
                 data: newUser
             })
         );
+    }
+
+    static async updateUsernameById(id: number, username: string): Promise<void> {
+        await db.users.update({
+            where: {
+                id: id
+            },
+            data: {
+                username: username
+            }
+        });
     }
 
     static async updateLastUseById(id: number): Promise<User | null> {

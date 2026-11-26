@@ -71,6 +71,26 @@ function buildDiceObj(dice: string) {
     return diceObj;
 }
 
+function resolveDiceFinalValue(diceObj: any) {
+    if (diceObj.has.advantage) {
+        return diceObj.advantage;
+    }
+
+    if (diceObj.has.disadvantage) {
+        return diceObj.disadvantage;
+    }
+
+    if (diceObj.has.greater) {
+        return diceObj.greaterSum;
+    }
+
+    if (diceObj.has.less) {
+        return diceObj.lessSum;
+    }
+
+    return diceObj.sum;
+}
+
 function calculateOperation(operationsArray: string[]) {
     function resolveOperation(firstOperand: any, operator: string, secondOperand: any) {
         let firstOperandModifier = 'sum';
@@ -376,7 +396,7 @@ function validateDiceString(dice: string) {
 
 function formatDiceStringOutput(unformattedDices: any) {
     let formattedString = '';
-    if (unformattedDices.final !== undefined) {
+    if (Array.isArray(unformattedDices.diceArray)) {
         for (let i = 0; i < unformattedDices.diceArray.length; i++) {
             if (unformattedDices.diceArray[i].match(/(?<=[+-/*])|(?=[+-/*])/gi)) {
                 formattedString += unformattedDices.diceArray[i];
@@ -504,7 +524,7 @@ function formatDiceEmbedOutput(unformattedDices: any, language?: Available_Langu
     const embed = new EmbedBuilder();
     let diceString = '```ini\n';
 
-    if (unformattedDices.final === undefined) {
+    if (!Array.isArray(unformattedDices.diceArray)) {
         unformattedDices = {
             diceArray: [unformattedDices.diceString],
             resolvedDices: [unformattedDices],
@@ -603,7 +623,9 @@ function diceRoller(dice: string) {
                     diceArray[0] = '1' + diceArray[0];
                 }
 
-                return { ...buildDiceObj(diceArray[0]), diceString: diceArray[0] };
+                const diceObj = buildDiceObj(diceArray[0]);
+
+                return { ...diceObj, diceString: diceArray[0], final: resolveDiceFinalValue(diceObj) };
             }
         } else {
             diceArray.forEach((dice, index) => {

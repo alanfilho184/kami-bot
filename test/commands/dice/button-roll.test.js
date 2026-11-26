@@ -60,7 +60,11 @@ describe('/buttonroll', () => {
 
         await postCommandAndWaitReply(app, interaction);
 
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({
+                content: expect.stringContaining('Só é possível adicionar até 25 dados por comando')
+            })
+        );
     });
 
     it('lista os dados invalidos na resposta', async () => {

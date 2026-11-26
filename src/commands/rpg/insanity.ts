@@ -4,6 +4,7 @@ import { Interaction } from '../../resources/utils/interaction-handler';
 import { localization } from '../../resources/localization';
 import config from '../../configs/config';
 import { diceRoller } from '../../resources/utils/dice-roller';
+import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import { Command_Category, Available_Languages } from '../../types/enums';
 
 function deDuplicateRolls(rolls: number[], diceSize: number): number[] {
@@ -81,10 +82,7 @@ export default {
             .setColor(parseInt(config.EMBED_COLOR))
             .setTimestamp()
             .setFooter({
-                text: localization(language, 'embed|footer', [
-                    { replace: '$version$', value: config.VERSION },
-                    { replace: '$year$', value: new Date().getFullYear().toString() }
-                ])
+                text: buildEmbedFooter()
             });
         if (type === 'temporary') {
             insanityEmbed.setTitle(localization(language, 'insanity|temporary-title'));

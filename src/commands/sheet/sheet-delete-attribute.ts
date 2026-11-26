@@ -16,6 +16,7 @@ import { createSheetEmbed } from './sheet-send';
 import syncSheet from '../../resources/utils/sync-sheet';
 import migrateLegacySheet from '../../resources/utils/migrate-legacy-sheet';
 import { buildSheetSiteUrl, isSpecialSection, removeLayoutAttribute } from '../../resources/utils/sheet-site';
+import { formatSectionChoice } from '../../resources/utils/sheet-labels';
 import { Command_Category } from '../../types/enums';
 
 export default {
@@ -90,7 +91,11 @@ export default {
         let sheet = await SheetController.getByUserIdAndSheetName(int.kami_user?.id!, sheetName);
 
         if (!sheet) {
-            return int.reply({ content: localization(language, 'sheet|sheet-not-found') });
+            return int.reply({
+                content: localization(language, 'sheet|sheet-not-found', [
+                    { replace: '$sheet$', value: `${sheetName ?? ''}` }
+                ])
+            });
         }
 
         if (sheet.user_id !== int.kami_user?.id) {
@@ -243,18 +248,28 @@ export default {
                     if (sheet.legacy == true) {
                         sheet = (await migrateLegacySheet(sheet)) ?? sheet;
                     }
-                    let sections: Set<string> = new Set();
+                    let sections: Map<string, number> = new Map();
                     let sectionsArray: { name: string; value: string }[] = [];
 
                     for (let s of sheet.attributes.sections) {
-                        sections.add(s.name);
+                        sections.set(s.name, Number(s.type));
                     }
 
-                    let search = similaritySearch(int.getArgs().get(focused.name).value, Array.from(sections));
+                    let search = similaritySearch(int.getArgs().get(focused.name).value, Array.from(sections.keys()));
 
                     for (let s = 0; s < 6; s++) {
                         if (sectionsArray.length <= 6 && search.allMatches[s]) {
-                            sectionsArray.push({ name: search.allMatches[s].value, value: search.allMatches[s].value });
+                            const sectionName = search.allMatches[s].value;
+                            const label = formatSectionChoice(sectionName, sections.get(sectionName)!);
+
+                            if (!label) {
+                                continue;
+                            }
+
+                            sectionsArray.push({
+                                name: label,
+                                value: sectionName
+                            });
                         }
                     }
 

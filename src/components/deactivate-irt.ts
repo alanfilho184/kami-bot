@@ -3,6 +3,7 @@ import SheetController from '../controllers/sheet.controller';
 import { localization } from '../resources/localization';
 import { Command_Category } from '../types/enums';
 import { deactivateIrtSheet } from '../resources/utils/irt';
+import { buildSheetLinkRow, getSheetSiteUrl } from '../commands/sheet/sheet-send';
 
 export default {
     name: 'deactivate-irt',
@@ -20,8 +21,13 @@ export default {
 
         await deactivateIrtSheet(irtSheet);
 
+        // A mensagem original perde os componentes ao ser desativada; o aviso
+        // mantém o acesso à ficha pelo botão de link.
+        const sheet = await SheetController.getById(irtSheet.sheet_id);
+
         return await int.reply({
-            content: localization(language, 'sheet-send|irt-deactivated')
+            content: localization(language, 'sheet-send|irt-deactivated'),
+            ...(sheet ? { components: [buildSheetLinkRow(getSheetSiteUrl(sheet), language)] } : {})
         });
     }
 };

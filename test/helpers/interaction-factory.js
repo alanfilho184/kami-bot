@@ -108,7 +108,7 @@ function buildCommandInteraction(opts) {
     return withGuild(opts, payload);
 }
 
-/** Interação de MESSAGE_COMPONENT (botão etc.). */
+/** Interação de MESSAGE_COMPONENT (botão type 2, select menu type 3). */
 function buildComponentInteraction(opts) {
     const payload = {
         id: snowflake(),
@@ -120,8 +120,9 @@ function buildComponentInteraction(opts) {
         locale: opts.locale ?? defaults.locale,
         guild_locale: opts.locale ?? defaults.locale,
         data: {
-            component_type: 2,
-            custom_id: opts.componentId
+            component_type: opts.componentType ?? 2,
+            custom_id: opts.componentId,
+            ...(opts.values ? { values: opts.values } : {})
         },
         message: { id: snowflake() }
     };

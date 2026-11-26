@@ -55,7 +55,9 @@ describe('/sheet_configure_password', () => {
                 data: expect.objectContaining({ sheet_password: expect.stringMatching(/^\$2[aby]\$/) })
             })
         );
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Senha da ficha atualizada com sucesso.') })
+        );
     });
 
     it('sem senha responde invalid-args', async () => {
@@ -68,7 +70,9 @@ describe('/sheet_configure_password', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Argumentos inválidos para o comando') })
+        );
     });
 
     it('senha vazia responde invalid-args', async () => {
@@ -84,7 +88,9 @@ describe('/sheet_configure_password', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Argumentos inválidos para o comando') })
+        );
     });
 
     it('ficha inexistente responde sheet-not-found', async () => {

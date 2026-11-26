@@ -1,5 +1,6 @@
 import { EmbedBuilder, ButtonBuilder } from '@discordjs/builders';
 import { diceRoller, formatDiceEmbedOutput, validateDiceString } from '../../resources/utils/dice-roller';
+import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import { d1_100 } from '../../resources/assets/assets';
 import { Interaction } from '../../resources/utils/interaction-handler';
 import { localization } from '../../resources/localization';
@@ -89,16 +90,15 @@ export default {
         diceEmbed.setColor(parseInt(config.EMBED_COLOR));
         diceEmbed.setTimestamp(Date.now());
         diceEmbed.setFooter({
-            text: localization(language, 'embed|footer', [
-                { replace: '$version$', value: config.VERSION },
-                { replace: '$year$', value: new Date().getFullYear().toString() }
-            ])
+            text: buildEmbedFooter()
         });
 
         const finalResult = diceResult.final;
+        const roundedFinal =
+            typeof finalResult === 'number' && Number.isFinite(finalResult) ? Math.round(finalResult) : null;
 
-        if (finalResult <= 100 && finalResult > 0) {
-            diceEmbed.setThumbnail(d1_100[finalResult]);
+        if (roundedFinal !== null && roundedFinal >= 1 && roundedFinal <= 100) {
+            diceEmbed.setThumbnail(d1_100[roundedFinal]);
         }
 
         const rollAgainButton = new ButtonBuilder();

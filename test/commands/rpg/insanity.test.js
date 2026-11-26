@@ -52,6 +52,8 @@ describe('/insanity', () => {
         const body = lastWebhookBody(mockRest);
         expect(body.embeds).toHaveLength(1);
         expect(body.embeds[0]).toEqual(expect.objectContaining({ title: expect.any(String) }));
+        // Footer padrão dos embeds: "ano © Kami vX • instância".
+        expect(body.embeds[0].footer.text).toMatch(/^\d{4} © Kami v\S+ • .+$/);
         // Todas as ramificações do dado (1/2/3+) devem gerar descrição válida,
         // nunca "Localization error" (regressão: índices errados em positionRoll).
         expect(body.embeds[0].description).toEqual(expect.any(String));
@@ -77,5 +79,6 @@ describe('/insanity', () => {
         const body = lastWebhookBody(mockRest);
         expect(body.embeds).toHaveLength(1);
         expect(body.embeds[0]).toEqual(expect.objectContaining({ title: expect.any(String) }));
+        expect(body.embeds[0].footer.text).toMatch(/^\d{4} © Kami v\S+ • .+$/);
     });
 });

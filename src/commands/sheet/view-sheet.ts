@@ -1,11 +1,20 @@
 import { Interaction } from '../../resources/utils/interaction-handler';
 import { localization } from '../../resources/localization';
 import { Available_Languages, Command_Category } from '../../types/enums';
-import { InteractionResponseFlags } from 'discord-interactions';
 import SheetController from '../../controllers/sheet.controller';
 import UserController from '../../controllers/user.controller';
 import SheetServices from '../../services/sheet.services';
-import { buildSheetTooComplexContent, createSheetEmbed, SheetTooComplexError } from './sheet-send';
+import logger from '../../configs/logger';
+import {
+    buildSheetLinkRow,
+    buildSheetTooComplexContent,
+    createSheetRender,
+    getSheetSiteUrl,
+    SheetTooComplexError,
+    SheetRender
+} from './sheet-send';
+import { sendSiteAccountOnboarding } from '../../resources/utils/sheet-onboarding';
+import { allowPasswordAttempt, clearPasswordAttempts } from '../../resources/utils/password-throttle';
 
 const snowflakeRegex = /^\d{17,19}$/;
 const kamiIdRegex = /^\d+$/;
@@ -13,16 +22,79 @@ const kamiIdRegex = /^\d+$/;
 function buildEmbeds(
     sheet: Sheet,
     language: Available_Languages
-): { embeds: ReturnType<typeof createSheetEmbed>; tooComplex?: never } | { embeds?: never; tooComplex: string } {
+):
+    | { kind: 'render'; render: SheetRender }
+    | { kind: 'tooComplex'; content: string; error: SheetTooComplexError } {
     try {
-        return { embeds: createSheetEmbed(sheet, language) };
+        return { kind: 'render', render: createSheetRender(sheet, language) };
     } catch (err) {
         if (err instanceof SheetTooComplexError) {
-            return { tooComplex: buildSheetTooComplexContent(sheet, language) };
+            return {
+                kind: 'tooComplex',
+                content: buildSheetTooComplexContent(sheet, language, err),
+                error: err
+            };
         }
 
         throw err;
     }
+}
+
+/**
+ * Resposta padrão de /ficha_ver. O conteúdo extra (ex.: "ficha é sua") é
+ * mantido; o convite de conta vai sempre num followUp ephemeral separado,
+ * depois do reply, para não duplicar CTA na mesma resposta.
+ */
+async function replyWithSheet(
+    int: Interaction,
+    sheet: Sheet,
+    language: Available_Languages,
+    extraContent?: string
+) {
+    const result = buildEmbeds(sheet, language);
+    // O link do author só aparece no hover; o botão garante o CTA visível,
+    // inclusive na resposta ephemeral.
+    const linkRow = buildSheetLinkRow(getSheetSiteUrl(sheet), language);
+
+    if (result.kind === 'tooComplex') {
+        logger.warn('Sheet is too complex for Discord.', {
+            event: 'sheet.render.too_complex',
+            sheet_id: sheet.id,
+            reason: result.error.reason,
+            count: result.error.details?.count,
+            limit: result.error.details?.limit
+        });
+
+        const reply = await int.reply({
+            content: extraContent ? `${extraContent}\n\n${result.content}` : result.content,
+            components: [linkRow]
+        });
+
+        await sendSiteAccountOnboarding(int, sheet, language, { blocked: true });
+
+        return reply;
+    }
+
+    const limited = result.render.limitations.truncated;
+
+    if (limited) {
+        logger.info('Sheet render is limited on Discord.', {
+            event: 'sheet.render.limited',
+            sheet_id: sheet.id,
+            count: result.render.limitations.reasons.length,
+            total_length: result.render.limitations.totalLength
+        });
+    }
+
+    const reply = await int.reply({
+        ...(extraContent ? { content: extraContent } : {}),
+        embeds: result.render.embeds,
+        components: [linkRow]
+    });
+
+    await sendSiteAccountOnboarding(int, sheet, language, { limited });
+
+    return reply;
 }
 
 export default {
@@ -43,7 +115,7 @@ export default {
         'pt-br': [
             {
                 name: 'usuario',
-                description: 'Nome de usuário dono da ficha.',
+                description: 'Dono da ficha: nome de usuário exato, menção (@usuário), ID do Discord ou ID do Kami.',
                 type: 'STRING',
                 required: true,
                 autocomplete: false
@@ -66,7 +138,7 @@ export default {
         'en-us': [
             {
                 name: 'username',
-                description: 'Owner username of the sheet.',
+                description: 'Sheet owner: exact username, mention (@user), Discord ID or Kami ID.',
                 type: 'STRING',
                 required: true,
                 autocomplete: false
@@ -112,7 +184,19 @@ export default {
         } else if (kamiIdRegex.test(username)) {
             user = await UserController.getById(parseInt(username));
         } else {
-            user = await UserController.searchByUsername(username);
+            // Nome sem autocomplete: só resolve com match exato e um único dono.
+            // Com mais de um, pede menção ou ID em vez de escolher por conta própria.
+            const candidates = await UserController.findByUsername(username);
+
+            if (candidates.length > 1) {
+                return int.reply({
+                    content: localization(language, 'sheet-view|user-ambiguous', [
+                        { replace: '$username$', value: username }
+                    ])
+                });
+            }
+
+            user = candidates[0] ?? null;
         }
 
         if (!user) {
@@ -135,31 +219,29 @@ export default {
         } else {
             if (sheet.user_id === int.kami_user?.id) {
                 sheet.user = int.kami_user!;
-                const result = buildEmbeds(sheet, language);
 
-                if (result.tooComplex) {
-                    return int.reply({ content: result.tooComplex });
-                }
-
-                return int.reply({
-                    content: localization(language, 'sheet-view|own-sheet'),
-                    embeds: result.embeds
-                });
+                return replyWithSheet(int, sheet, language, localization(language, 'sheet-view|own-sheet'));
             }
 
             if (sheet.is_public) {
                 sheet.user = user;
-                const result = buildEmbeds(sheet, language);
 
-                if (result.tooComplex) {
-                    return int.reply({ content: result.tooComplex });
-                }
-
-                return int.reply({ embeds: result.embeds });
+                return replyWithSheet(int, sheet, language);
             } else {
                 if (!password) {
                     return int.reply({
                         content: localization(language, 'sheet-view|password-required')
+                    });
+                }
+
+                // Janela deslizante por leitor + ficha: a 6ª tentativa com
+                // senha em 60s não chega ao bcrypt. A existência da ficha já
+                // foi checada acima, então esta resposta não a revela.
+                const throttleKey = `${int.user.id}:${sheet.id}`;
+
+                if (!allowPasswordAttempt(throttleKey)) {
+                    return int.reply({
+                        content: localization(language, 'sheet-view|password-cooldown')
                     });
                 }
 
@@ -170,14 +252,10 @@ export default {
                         content: localization(language, 'sheet-view|invalid-password')
                     });
                 } else {
+                    clearPasswordAttempts(throttleKey);
                     sheet.user = user;
-                    const result = buildEmbeds(sheet, language);
 
-                    if (result.tooComplex) {
-                        return int.reply({ content: result.tooComplex });
-                    }
-
-                    return int.reply({ embeds: result.embeds });
+                    return replyWithSheet(int, sheet, language);
                 }
             }
         }

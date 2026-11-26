@@ -3,7 +3,13 @@
 //   jest.mock('../../src/configs/database', () => require('../mocks/database'));
 // (ajustar o relativo conforme a profundidade do teste).
 const db = {
-    users: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
+    users: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        findMany: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn()
+    },
     users_config: { upsert: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
     logs: { create: jest.fn(), count: jest.fn() },
     sheets: {

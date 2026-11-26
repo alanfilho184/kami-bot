@@ -115,7 +115,9 @@ describe('/delete_sheet confirmacao ($a$)', () => {
         expect(mockDb.sheets.delete).toHaveBeenCalledWith(
             expect.objectContaining({ where: expect.objectContaining({ id: 10 }) })
         );
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Ficha apagada com sucesso') })
+        );
     });
 
     it('confirmar desativa os vínculos IRT antes de apagar a ficha', async () => {

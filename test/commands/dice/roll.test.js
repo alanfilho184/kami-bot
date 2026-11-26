@@ -18,6 +18,7 @@ const {
     setupDefaultDbMocks,
     setupDefaultRestMocks
 } = require('../../helpers/mock-factories');
+const { d1_100 } = require('../../../src/resources/assets/assets');
 
 const mockRest = rest;
 const mockDb = db;
@@ -42,6 +43,25 @@ beforeEach(() => {
     setupDefaultRestMocks(mockRest);
     setupDefaultDbMocks(mockDb);
 });
+
+afterEach(() => {
+    jest.restoreAllMocks();
+});
+
+async function rollAndGetEmbed(dice) {
+    const interaction = buildCommandInteraction({
+        name: 'roll',
+        options: [{ name: 'dice', type: 3, value: dice }]
+    });
+
+    const res = await postCommandAndWaitReply(app, interaction);
+
+    return { res, embed: lastWebhookBody(mockRest).embeds[0] };
+}
+
+function expectThumbnail(embed, value) {
+    expect(embed.thumbnail).toEqual({ url: d1_100[value] });
+}
 
 describe('/roll', () => {
     it('rola 1d20: acknowledge deferred + reply via webhook + log de comando', async () => {
@@ -71,7 +91,10 @@ describe('/roll', () => {
                 embeds: [
                     expect.objectContaining({
                         title: expect.any(String),
-                        color: expect.any(Number)
+                        color: expect.any(Number),
+                        footer: expect.objectContaining({
+                            text: expect.stringMatching(/^\d{4} © Kami v\S+ • .+$/)
+                        })
                     })
                 ],
                 components: [
@@ -134,5 +157,96 @@ describe('/roll', () => {
                 body: expect.objectContaining({ content: expect.any(String) })
             })
         );
+    });
+});
+
+describe('/roll thumbnail (gif do resultado final)', () => {
+    it('d20 simples ganha o gif do resultado', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0);
+
+        const { embed } = await rollAndGetEmbed('20');
+
+        expect(embed.description).toContain('1d20');
+        expect(embed.description).not.toContain('Resultado');
+        expectThumbnail(embed, 1);
+    });
+
+    it('3d10 ganha o gif da soma', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0);
+
+        const { embed } = await rollAndGetEmbed('3d10');
+
+        expectThumbnail(embed, 3);
+    });
+
+    it('d20+5 usa o total como gif', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0);
+
+        const { embed } = await rollAndGetEmbed('1d20+5');
+
+        expectThumbnail(embed, 6);
+    });
+
+    it('d20-5 com total 3 usa o gif 3', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.35);
+
+        const { embed } = await rollAndGetEmbed('1d20-5');
+
+        expectThumbnail(embed, 3);
+    });
+
+    it('atalho "6" rola 1d6 e ganha gif', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+
+        const { embed } = await rollAndGetEmbed('6');
+
+        expectThumbnail(embed, 4);
+    });
+
+    it('d100 no limite superior ganha o gif 100', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.999);
+
+        const { embed } = await rollAndGetEmbed('1d100');
+
+        expectThumbnail(embed, 100);
+    });
+
+    it('1d101 e 2d100 fora da faixa nao tem gif e nao crasham', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.999);
+
+        const first = await rollAndGetEmbed('1d101');
+        expect(first.res.status).toBe(200);
+        expect(first.embed.thumbnail).toBeUndefined();
+
+        const second = await rollAndGetEmbed('2d100');
+        expect(second.res.status).toBe(200);
+        expect(second.embed.thumbnail).toBeUndefined();
+    });
+
+    it('resultado negativo ou nao numerico nao tem gif e nao crasha', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0);
+
+        const negative = await rollAndGetEmbed('1d20-5');
+        expect(negative.res.status).toBe(200);
+        expect(negative.embed.thumbnail).toBeUndefined();
+
+        const notNumeric = await rollAndGetEmbed('+');
+        expect(notNumeric.res.status).toBe(200);
+        expect(notNumeric.embed.thumbnail).toBeUndefined();
+    });
+
+    it('vantagem, desvantagem e comparador usam o valor final', async () => {
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+
+        expectThumbnail((await rollAndGetEmbed('2d6v')).embed, 4);
+        expectThumbnail((await rollAndGetEmbed('2d6d1')).embed, 4);
+        expectThumbnail((await rollAndGetEmbed('3d6>3')).embed, 12);
+    });
+
+    it('resultado decimal usa o valor arredondado no gif', async () => {
+        const { embed } = await rollAndGetEmbed('7d1/2');
+
+        expect(embed.description).toContain('Resultado: 3.5');
+        expectThumbnail(embed, 4);
     });
 });

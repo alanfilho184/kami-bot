@@ -38,6 +38,7 @@ describe('/links', () => {
 
         const body = lastWebhookBody(mockRest);
         expect(body.embeds).toHaveLength(1);
+        expect(body.embeds[0].footer.text).toMatch(/^\d{4} © Kami v\S+ • .+$/);
         expect(body.components).toHaveLength(1);
         expect(body.components[0].components).toHaveLength(5);
     });

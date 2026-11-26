@@ -139,7 +139,9 @@ describe('/sheet_rename_attribute confirmacao ($a$) e autocomplete', () => {
         await postCommandAndWaitReply(app, buildComponentInteraction({ componentId: confirmId }));
 
         expect(mockDb.sheets.update).toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Atributo renomeado com sucesso') })
+        );
     });
 
     it('cancelar desabilita os botoes', async () => {
@@ -185,7 +187,14 @@ describe('/sheet_rename_attribute confirmacao ($a$) e autocomplete', () => {
             })
         );
 
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('não encontrada') })
+        );
+
+        const content = lastWebhookBody(mockRest).content;
+
+        expect(content).toContain('Inexistente');
+        expect(content).not.toContain('$sheet$');
     });
 
     it('nome duplicado retorna erro de validacao', async () => {
@@ -285,7 +294,9 @@ describe('/sheet_rename_attribute guards e pt-br', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Você não é o dono dessa ficha') })
+        );
     });
 
     it('ficha legacy é migrada antes de pedir confirmacao', async () => {

@@ -216,4 +216,51 @@ describe('localization keys (src ↔ messages.json)', () => {
 
         expect(problems).toEqual([]);
     });
+
+    it('help do /ficha documenta 4 argumentos e delega o movimento ao /ficha_mover_atributo', () => {
+        const stale = ['tipo_de_componente', 'component_type', '[posicao]', '[position]', 'Tipo de Componente', 'Component Type'];
+        const problems = [];
+
+        for (const { lang, dict } of langFiles) {
+            const text = dict['help|sheet-description'].join('\n');
+
+            if (!/\/ficha <[a-z_]+> <[a-z_]+> <[a-z_]+> <[a-z_]+>/.test(text)) {
+                problems.push(`${lang}: formato do /ficha não tem 4 argumentos`);
+            }
+
+            for (const term of stale) {
+                if (text.includes(term)) {
+                    problems.push(`${lang}: help do /ficha ainda cita "${term}"`);
+                }
+            }
+
+            if (!text.includes('/ficha_mover_atributo')) {
+                problems.push(`${lang}: help do /ficha não aponta /ficha_mover_atributo`);
+            }
+        }
+
+        expect(problems).toEqual([]);
+    });
+
+    it('help do /ficha_mover_atributo documenta layout preservado intra e removido inter', () => {
+        const problems = [];
+
+        for (const { lang, dict } of langFiles) {
+            const text = dict['help|sheet_move_attribute-description'].join('\n');
+
+            if (!/(preservad|preserved)/i.test(text)) {
+                problems.push(`${lang}: não menciona layout preservado no intra`);
+            }
+
+            if (!/(removid|removida|removed)/i.test(text)) {
+                problems.push(`${lang}: não menciona layout removido no inter`);
+            }
+
+            if (!/(mesma seção|same section)/i.test(text)) {
+                problems.push(`${lang}: não distingue intra de inter`);
+            }
+        }
+
+        expect(problems).toEqual([]);
+    });
 });

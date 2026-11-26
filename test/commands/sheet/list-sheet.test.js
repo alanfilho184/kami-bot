@@ -49,6 +49,8 @@ describe('/sheets_list', () => {
 
         await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'sheets_list' }));
 
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('nenhuma ficha criada') })
+        );
     });
 });

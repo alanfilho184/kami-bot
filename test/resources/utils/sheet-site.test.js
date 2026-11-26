@@ -39,6 +39,12 @@ describe('sheet-site', () => {
         expect(buildSheetSiteUrl(makeSheet())).toBe('https://kamiapp.com.br/42/ficha/Lyra%20Voss?id=10');
     });
 
+    it('codifica parênteses do nome para não quebrar o markdown do link', () => {
+        expect(buildSheetSiteUrl(makeSheet({ sheet_name: 'Ficha (Old)' }))).toBe(
+            'https://kamiapp.com.br/42/ficha/Ficha%20%28Old%29?id=10'
+        );
+    });
+
     it('identifica seções especiais', () => {
         expect(isSpecialSection({ type: 0 })).toBe(false);
         expect(isSpecialSection({ type: 1 })).toBe(true);

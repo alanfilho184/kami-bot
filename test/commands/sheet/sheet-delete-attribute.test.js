@@ -110,7 +110,7 @@ describe('/sheet_delete_attribute', () => {
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE);
         const body = lastWebhookBody(mockRest);
-        expect(body.content).toEqual(expect.any(String));
+        expect(body.content).toEqual(expect.stringContaining('Tem certeza que deseja apagar o atributo "Força"'));
         expect(JSON.stringify(body.components)).toContain('$a$confirm-delete-attribute|');
     });
 });
@@ -138,7 +138,9 @@ describe('/sheet_delete_attribute confirmacao ($a$) e autocomplete', () => {
         await postCommandAndWaitReply(app, buildComponentInteraction({ componentId: confirmId }));
 
         expect(mockDb.sheets.update).toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Atributo apagado com sucesso') })
+        );
     });
 
     it('cancelar desabilita os botoes', async () => {
@@ -205,7 +207,11 @@ describe('/sheet_delete_attribute guards e pt-br', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        const content = lastWebhookBody(mockRest).content;
+
+        expect(content).toContain('não encontrada');
+        expect(content).toContain('Test Sheet');
+        expect(content).not.toContain('$sheet$');
     });
 
     it('ficha de outro usuario responde not-sheet-owner', async () => {
@@ -217,7 +223,9 @@ describe('/sheet_delete_attribute guards e pt-br', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Você não é o dono dessa ficha') })
+        );
     });
 
     it('ficha legacy é migrada antes de pedir confirmacao', async () => {

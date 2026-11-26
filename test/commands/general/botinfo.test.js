@@ -49,6 +49,8 @@ describe('/botinfo', () => {
         const body = lastWebhookBody(mockRest);
         expect(body.embeds).toHaveLength(1);
         expect(body.embeds[0]).toEqual(expect.objectContaining({ title: expect.any(String) }));
+        // Footer padrão dos embeds: "ano © Kami vX • instância".
+        expect(body.embeds[0].footer.text).toMatch(/^\d{4} © Kami v\S+ • .+$/);
         expect(mockDb.logs.create).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({ action_target: 'botinfo', status: 'SUCCESS' })

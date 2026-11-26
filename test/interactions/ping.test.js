@@ -1,4 +1,5 @@
 const { InteractionResponseType } = require('discord-interactions');
+const request = require('supertest');
 
 const { buildPingInteraction, postSignedInteraction, waitAppReady } = require('../helpers/interaction-factory');
 
@@ -43,5 +44,26 @@ describe('PING (HTTP puro, sem chamada externa)', () => {
 
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ type: InteractionResponseType.PONG });
+    });
+
+    it('rejeita interação assinada com timestamp antigo (anti-replay)', async () => {
+        const oldTimestamp = (Math.floor(Date.now() / 1000) - 3600).toString();
+        const interaction = buildPingInteraction();
+
+        const res = await postSignedInteraction(app, interaction, { timestamp: oldTimestamp });
+
+        expect(res.status).toBe(401);
+    });
+});
+
+describe('Autenticação das rotas internas (API_TOKEN)', () => {
+    it('aceita o token correto e rejeita token inválido', async () => {
+        const ok = await request(app).get('/health/ping').set('Authorization', process.env.API_TOKEN);
+
+        expect(ok.status).toBe(200);
+
+        const bad = await request(app).get('/health/ping').set('Authorization', 'token-errado');
+
+        expect(bad.status).toBe(403);
     });
 });

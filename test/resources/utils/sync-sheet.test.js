@@ -1,9 +1,19 @@
 jest.mock('../../../src/configs/rest', () => require('../../mocks/rest'));
 jest.mock('../../../src/configs/database', () => require('../../mocks/database'));
 jest.mock('../../../src/commands/sheet/sheet-send', () => {
-    class SheetTooComplexError extends Error {}
+    class SheetTooComplexError extends Error {
+        constructor(reason = 'embeds', message = 'too complex', details) {
+            super(message);
+            this.reason = reason;
+            this.details = details;
+        }
+    }
 
     return {
+        createSheetRender: jest.fn(() => ({
+            embeds: [{ title: 'embed' }],
+            limitations: { truncated: false, reasons: [], totalLength: 28 }
+        })),
         createSheetEmbed: jest.fn(() => [{ title: 'embed' }]),
         buildSheetTooComplexContent: jest.fn(() => 'FICHA COMPLEXA'),
         SheetTooComplexError
@@ -35,7 +45,10 @@ describe('syncSheet', () => {
         jest.clearAllMocks();
         setupDefaultRestMocks(rest);
         setupDefaultDbMocks(db);
-        sheetSendMock.createSheetEmbed.mockImplementation(() => [{ title: 'embed' }]);
+        sheetSendMock.createSheetRender.mockImplementation(() => ({
+            embeds: [{ title: 'embed' }],
+            limitations: { truncated: false, reasons: [], totalLength: 28 }
+        }));
         sheetSendMock.buildSheetTooComplexContent.mockReturnValue('FICHA COMPLEXA');
         db.$executeRaw.mockResolvedValue(1);
         db.$queryRaw.mockResolvedValue([{ id: 7, last_synced_at: null }]);
@@ -193,7 +206,7 @@ describe('syncSheet', () => {
 
         await syncSheet({ sheet, user: fakeUserRow({ id: 1, language: undefined }) });
 
-        expect(sheetSendMock.createSheetEmbed).toHaveBeenCalledWith(expect.anything(), 'pt-br');
+        expect(sheetSendMock.createSheetRender).toHaveBeenCalledWith(expect.anything(), 'pt-br');
     });
 
     it('desativa o IRT e avisa quando a ficha é complexa demais', async () => {
@@ -206,8 +219,8 @@ describe('syncSheet', () => {
                 channel_id: '222222222222222222'
             }
         ]);
-        sheetSendMock.createSheetEmbed.mockImplementation(() => {
-            throw new sheetSendMock.SheetTooComplexError('too complex');
+        sheetSendMock.createSheetRender.mockImplementation(() => {
+            throw new sheetSendMock.SheetTooComplexError('fields', 'too complex', { count: 26, limit: 25 });
         });
 
         const result = await syncSheet({ sheet, user, language: 'pt-br' });

@@ -50,7 +50,6 @@ const sheetWithSection = (overrides = {}) =>
 
 const sheetOpts = value => [
     { name: 'sheet_name', type: 3, value },
-    { name: 'component_type', type: 3, value: '0' },
     { name: 'section', type: 3, value: 'Atributos' },
     { name: 'attribute', type: 3, value: 'Força' },
     { name: 'value', type: 3, value }
@@ -83,14 +82,14 @@ describe('/sheet criar/editar', () => {
         expect(JSON.stringify(body.components)).toContain('$a$confirm-new-sheet|');
     });
 
-    it('limite de 5 fichas para nao-premium', async () => {
+    it('limite de 30 fichas para nao-premium', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(null);
-        mockDb.sheets.count.mockResolvedValue(5);
+        mockDb.sheets.count.mockResolvedValue(30);
 
         await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'sheet', options: sheetOpts('Outra') }));
 
         expect(mockDb.sheets.create).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest).content).toContain('Limite de fichas atingido, só é possível ter até 30 fichas');
     });
 
     it('edita atributo TEXT existente', async () => {
@@ -135,7 +134,6 @@ describe('/sheet criar/editar', () => {
                 name: 'sheet',
                 options: [
                     { name: 'sheet_name', type: 3, value: 'Test Sheet' },
-                    { name: 'component_type', type: 3, value: '0' },
                     { name: 'section', type: 3, value: 'Condição' },
                     { name: 'attribute', type: 3, value: 'Estado' },
                     { name: 'value', type: 3, value: 'x' }
@@ -198,7 +196,7 @@ describe('/sheet validacoes e permissoes', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest).content).toContain('Você não é o dono dessa ficha');
     });
 
     it('multiplos erros retornam multiple-validation-errors', async () => {
@@ -238,40 +236,146 @@ describe('/sheet validacoes e permissoes', () => {
     });
 });
 
-describe('/sheet erros de barra de progresso', () => {
-    const barOpts = (attribute, value) => [
+describe('/sheet tipos inferidos e bloqueios', () => {
+    const sheetWithAttributes = attributes =>
+        fakeSheetRow({
+            id: 10,
+            user_id: 1,
+            sheet_name: 'Test Sheet',
+            attributes: { sections: [{ name: 'Atributos', position: 0, type: 0, attributes }] }
+        });
+
+    const attrOpts = (attribute, value) => [
         { name: 'sheet_name', type: 3, value: 'Test Sheet' },
-        { name: 'component_type', type: 3, value: '4' },
         { name: 'section', type: 3, value: 'Atributos' },
         { name: 'attribute', type: 3, value: attribute },
         { name: 'value', type: 3, value }
     ];
 
-    it('BAR em atributo de outro tipo retorna type-mismatch traduzido', async () => {
-        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+    const updatedAttribute = name => {
+        const calls = mockDb.sheets.update.mock.calls;
+        const data = calls[calls.length - 1][0].data;
+        return data.attributes.sections[0].attributes.find(a => a.name === name);
+    };
 
-        await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'sheet', options: barOpts('Força', '+1') }));
-
-        expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(
-            expect.objectContaining({
-                content: expect.stringContaining('Este atributo não é do tipo barra de progresso')
-            })
+    it('editar atributo NUMBER preserva o tipo e aceita virgula decimal', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([{ name: 'Força', value: '10', position: 0, type: 1 }])
         );
+
+        await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'sheet', options: attrOpts('Força', '1,5') }));
+
+        expect(mockDb.sheets.update).toHaveBeenCalled();
+        expect(updatedAttribute('Força')).toEqual(expect.objectContaining({ type: 1, value: '1.5' }));
+        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: 'Ficha editada com sucesso!' }));
     });
 
-    it('BAR em atributo inexistente retorna attribute-not-found traduzido', async () => {
+    it('criar atributo novo grava como TEXT', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+
+        await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'sheet', options: attrOpts('Novo', 'texto') }));
+
+        expect(mockDb.sheets.update).toHaveBeenCalled();
+        expect(updatedAttribute('Novo')).toEqual(expect.objectContaining({ type: 0, value: 'texto' }));
+    });
+
+    it('posicao vinda de cache antigo é ignorada e criar sempre faz append', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([
+                { name: 'Força', value: '10', position: 0, type: 0 },
+                { name: 'Destreza', value: '8', position: 1, type: 0 }
+            ])
+        );
 
         await postCommandAndWaitReply(
             app,
-            buildCommandInteraction({ name: 'sheet', options: barOpts('Inexistente', '+1') })
+            buildCommandInteraction({
+                name: 'sheet',
+                options: [...attrOpts('Novo', 'texto'), { name: 'position', type: 3, value: '0' }]
+            })
+        );
+
+        expect(mockDb.sheets.update).toHaveBeenCalled();
+        const calls = mockDb.sheets.update.mock.calls;
+        const attrs = calls[calls.length - 1][0].data.attributes.sections[0].attributes;
+        expect(attrs.map(a => a.name)).toEqual(['Força', 'Destreza', 'Novo']);
+        expect(attrs[2]).toEqual(expect.objectContaining({ position: 2 }));
+    });
+
+    it('bloqueia atributo especial (status) com link do site', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([{ name: 'Estado', value: { items: [] }, position: 0, type: 5 }])
+        );
+
+        await postCommandAndWaitReply(
+            app,
+            buildCommandInteraction({ name: 'sheet', options: attrOpts('Estado', 'ativo') })
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(
-            expect.objectContaining({ content: expect.stringContaining('Atributo não encontrado') })
+        const content = lastWebhookBody(mockRest).content;
+        expect(content).toContain('Este atributo só pode ser editado no site do Kami');
+        expect(content).toContain('?id=10');
+    });
+
+    it('BAR soma no valor atual do atributo existente', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([
+                { name: 'Vida', value: { actual: 10, max: 20, min: 0, step: 1 }, position: 0, type: 4 }
+            ])
         );
+
+        await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'sheet', options: attrOpts('Vida', '+3') }));
+
+        expect(mockDb.sheets.update).toHaveBeenCalled();
+        expect(updatedAttribute('Vida').value).toEqual(expect.objectContaining({ actual: 13, max: 20 }));
+    });
+
+    it('LIST malformada retorna erro de validacao sem atualizar', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([{ name: 'Inventário', value: { items: [] }, position: 0, type: 3 }])
+        );
+
+        const res = await postCommandAndWaitReply(
+            app,
+            buildCommandInteraction({ name: 'sheet', options: attrOpts('Inventário', 'add: sem separador') })
+        );
+
+        expect(res.status).toBe(200);
+        expect(mockDb.sheets.update).not.toHaveBeenCalled();
+        expect(lastWebhookBody(mockRest).content).toContain('O valor do atributo é inválido');
+    });
+
+    it('LIST com quantidade decimal é rejeitada no submit', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([{ name: 'Inventário', value: { items: [] }, position: 0, type: 3 }])
+        );
+
+        const res = await postCommandAndWaitReply(
+            app,
+            buildCommandInteraction({ name: 'sheet', options: attrOpts('Inventário', 'add: 2.5 | Erva') })
+        );
+
+        expect(res.status).toBe(200);
+        expect(mockDb.sheets.update).not.toHaveBeenCalled();
+        expect(lastWebhookBody(mockRest).content).toContain('O valor do atributo é inválido');
+    });
+
+    it('BAR malformada retorna erro de validacao sem atualizar', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithAttributes([
+                { name: 'Vida', value: { actual: 10, max: 20, min: 0, step: 1 }, position: 0, type: 4 }
+            ])
+        );
+
+        const res = await postCommandAndWaitReply(
+            app,
+            buildCommandInteraction({ name: 'sheet', options: attrOpts('Vida', 'abc') })
+        );
+
+        expect(res.status).toBe(200);
+        expect(mockDb.sheets.update).not.toHaveBeenCalled();
+        expect(lastWebhookBody(mockRest).content).toContain('O valor do atributo é inválido');
     });
 });
 
@@ -312,7 +416,7 @@ describe('/sheet confirmacao de criacao ($a$)', () => {
 
         expect(mockDb.sheets.create).not.toHaveBeenCalled();
         const body = lastWebhookBody(mockRest);
-        expect(body.content).toEqual(expect.any(String));
+        expect(body.content).toContain('Criação de nova ficha cancelada');
         for (const button of body.components[0].components) {
             expect(button.disabled).toBe(true);
         }
@@ -322,7 +426,6 @@ describe('/sheet confirmacao de criacao ($a$)', () => {
 describe('/sheet autocomplete avancado', () => {
     const ctx = {
         sheet: { name: 'sheet_name', type: 3, value: 'Test Sheet' },
-        componentList: { name: 'component_type', type: 3, value: '3' },
         section: { name: 'section', type: 3, value: 'Atributos' },
         attribute: { name: 'attribute', type: 3, value: 'Força' }
     };
@@ -344,7 +447,39 @@ describe('/sheet autocomplete avancado', () => {
         expect(JSON.stringify(res.body.data.choices)).toContain('Atributos');
     });
 
-    it('attribute sugere atributos da secao', async () => {
+    it('section marca secao especial como somente site sem mudar o value', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithSection({
+                attributes: {
+                    sections: [
+                        {
+                            name: 'Descrição',
+                            position: 0,
+                            type: 1,
+                            attributes: [{ name: 'Força', value: '10', position: 0, type: 0 }]
+                        }
+                    ]
+                }
+            })
+        );
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'section', type: 3, value: 'Des' },
+                options: [ctx.sheet]
+            })
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.type).toBe(8);
+        expect(res.body.data.choices).toEqual(
+            expect.arrayContaining([{ name: 'Descrição | Somente site', value: 'Descrição' }])
+        );
+    });
+
+    it('attribute sugere atributos da secao com o tipo', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
 
         const res = await postSignedInteraction(
@@ -358,7 +493,37 @@ describe('/sheet autocomplete avancado', () => {
 
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(8);
-        expect(JSON.stringify(res.body.data.choices)).toContain('Força');
+        expect(JSON.stringify(res.body.data.choices)).toContain('Força | Texto');
+    });
+
+    it('attribute marca tipos especiais como somente site', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithSection({
+                attributes: {
+                    sections: [
+                        {
+                            name: 'Atributos',
+                            position: 0,
+                            type: 0,
+                            attributes: [{ name: 'Tabela', value: {}, position: 0, type: 6 }]
+                        }
+                    ]
+                }
+            })
+        );
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'attribute', type: 3, value: 'Tab' },
+                options: [ctx.sheet, ctx.section]
+            })
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.type).toBe(8);
+        expect(JSON.stringify(res.body.data.choices)).toContain('Tabela | Tabela | Somente site');
     });
 
     it('value LIST sugere acao add', async () => {
@@ -391,7 +556,6 @@ describe('/sheet autocomplete avancado', () => {
                 focusedOption: { name: 'value', type: 3, value: '' },
                 options: [
                     ctx.sheet,
-                    ctx.componentList,
                     ctx.section,
                     { name: 'attribute', type: 3, value: 'Inventário' }
                 ]
@@ -433,7 +597,6 @@ describe('/sheet autocomplete avancado', () => {
                 focusedOption: { name: 'value', type: 3, value: '' },
                 options: [
                     ctx.sheet,
-                    { name: 'component_type', type: 3, value: '4' },
                     ctx.section,
                     { name: 'attribute', type: 3, value: 'Vida' }
                 ]
@@ -445,21 +608,19 @@ describe('/sheet autocomplete avancado', () => {
         expect(res.body.data.choices.length).toBeGreaterThan(0);
     });
 
-    it('position sugere posicoes vizinhas', async () => {
-        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+    it('autocomplete sem opcao focada responde vazio sem throw', async () => {
+        const payload = buildAutocompleteInteraction({
+            name: 'sheet',
+            focusedOption: { name: 'section', type: 3, value: 'At' },
+            options: [ctx.sheet]
+        });
+        payload.data.options = payload.data.options.map(option => ({ ...option, focused: false }));
 
-        const res = await postSignedInteraction(
-            app,
-            buildAutocompleteInteraction({
-                name: 'sheet',
-                focusedOption: { name: 'position', type: 3, value: '' },
-                options: [ctx.sheet, ctx.section, ctx.attribute]
-            })
-        );
+        const res = await postSignedInteraction(app, payload);
 
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(8);
-        expect(res.body.data.choices.length).toBeGreaterThan(0);
+        expect(res.body.data.choices).toEqual([]);
     });
 
     it('autocomplete sem sheet_name responde vazio', async () => {
@@ -478,57 +639,44 @@ describe('/sheet autocomplete avancado', () => {
 });
 
 describe('/sheet autocomplete value (ficha inexistente)', () => {
-    const ctxList = value => ({
-        name: 'sheet',
-        focusedOption: { name: 'value', type: 3, value },
-        options: [
-            { name: 'sheet_name', type: 3, value: 'Nova Ficha' },
-            { name: 'component_type', type: 3, value: '3' }
-        ]
-    });
-
-    it.each([
-        ['sugestao inicial de add', '', 'add: 1 | item de exemplo'],
-        ['exemplo add sem quantidade', 'add', 'add: 0 | Seu item aqui'],
-        ['quantidade + placeholder de item', 'add: 2 |', 'add: 2 | Seu item aqui'],
-        ['quantidade + item', 'add: 2 | Poção', 'add: 2 | Poção'],
-        ['acao del', 'del: Espada', 'Atributo não encontrado.'],
-        ['acao mod', 'mod item 1: 2 | Elixir', 'Atributo não encontrado.']
-    ])('value LIST sem ficha: %s', async (_title, value, expected) => {
+    it('value sem ficha responde vazio (criacao sera TEXT)', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(null);
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(ctxList(value)));
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'value', type: 3, value: 'add: 2 | Poção' },
+                options: [{ name: 'sheet_name', type: 3, value: 'Nova Ficha' }]
+            })
+        );
 
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(8);
-        expect(JSON.stringify(res.body.data.choices)).toContain(expected);
+        expect(res.body.data.choices).toEqual([]);
     });
 });
 
 describe('/sheet autocomplete value (atributo inexistente)', () => {
-    const ctxList = value => ({
-        name: 'sheet',
-        focusedOption: { name: 'value', type: 3, value },
-        options: [
-            { name: 'sheet_name', type: 3, value: 'Test Sheet' },
-            { name: 'component_type', type: 3, value: '3' },
-            { name: 'section', type: 3, value: 'Atributos' },
-            { name: 'attribute', type: 3, value: 'Inexistente' }
-        ]
-    });
-
-    it.each([
-        ['sugestao inicial de add', '', 'add: 1 | item de exemplo'],
-        ['acao del sem atributo', 'del: Espada', 'Atributo não encontrado.'],
-        ['acao mod sem atributo', 'mod item 1: 2 | Elixir', 'Atributo não encontrado.']
-    ])('value LIST sem atributo: %s', async (_title, value, expected) => {
+    it('value sem atributo responde vazio (atributo novo sera TEXT)', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(ctxList(value)));
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'value', type: 3, value: 'add: 1 | Poção' },
+                options: [
+                    { name: 'sheet_name', type: 3, value: 'Test Sheet' },
+                    { name: 'section', type: 3, value: 'Atributos' },
+                    { name: 'attribute', type: 3, value: 'Inexistente' }
+                ]
+            })
+        );
 
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(8);
-        expect(JSON.stringify(res.body.data.choices)).toContain(expected);
+        expect(res.body.data.choices).toEqual([]);
     });
 });
 
@@ -566,13 +714,12 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
                 ]
             }
         });
-    const valueCtx = (value, componentType, attribute) => ({
+    const valueCtx = (value, attribute, section = 'Atributos') => ({
         name: 'sheet',
         focusedOption: { name: 'value', type: 3, value },
         options: [
             { name: 'sheet_name', type: 3, value: 'Test Sheet' },
-            { name: 'component_type', type: 3, value: componentType },
-            { name: 'section', type: 3, value: 'Atributos' },
+            { name: 'section', type: 3, value: section },
             { name: 'attribute', type: 3, value: attribute }
         ]
     });
@@ -582,7 +729,7 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
 
         const res = await postSignedInteraction(
             app,
-            buildAutocompleteInteraction(valueCtx('del: Poção', '3', 'Inventário'))
+            buildAutocompleteInteraction(valueCtx('del: Poção', 'Inventário'))
         );
 
         expect(res.status).toBe(200);
@@ -594,7 +741,7 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
 
         const res = await postSignedInteraction(
             app,
-            buildAutocompleteInteraction(valueCtx('mod item 1: 2 | Elixir', '3', 'Inventário'))
+            buildAutocompleteInteraction(valueCtx('mod item 1: 2 | Elixir', 'Inventário'))
         );
 
         expect(res.status).toBe(200);
@@ -606,17 +753,148 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
 
         const res = await postSignedInteraction(
             app,
-            buildAutocompleteInteraction(valueCtx('add: 2 | Poção', '3', 'Inventário'))
+            buildAutocompleteInteraction(valueCtx('add: 2 | Poção', 'Inventário'))
         );
 
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('add: 2 | Poção');
     });
 
+    it('LIST add com decimal sugere quantidade inteira em vez de ecoar', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(listSheet());
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('add: 2,5 | Erva', 'Inventário'))
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.choices).toEqual([
+            { name: 'Quantidade inteira: add: 1 | Seu item aqui', value: 'add: 1 | Seu item aqui' }
+        ]);
+    });
+
+    it('LIST add com decimal e sem item sugere quantidade inteira', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(listSheet());
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('add: 2.5 |', 'Inventário'))
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.choices).toEqual([
+            { name: 'Quantidade inteira: add: 1 | Seu item aqui', value: 'add: 1 | Seu item aqui' }
+        ]);
+    });
+
+    it('LIST add sem quantidade sugere exemplo com inteiro positivo', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(listSheet());
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('add: |', 'Inventário'))
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.choices).toEqual([
+            { name: 'Exemplo: add: 1 | Seu item aqui', value: 'add: 1 | Seu item aqui' }
+        ]);
+    });
+
+    it('LIST mod com decimal sugere quantidade inteira em vez de ecoar', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(listSheet());
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('mod item 1: 2,5 | Erva', 'Inventário'))
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.choices).toEqual([
+            { name: 'Quantidade inteira: mod item 1: 1 | Elixir', value: 'mod item 1: 1 | Elixir' }
+        ]);
+    });
+
+    it('LIST add com quantidade zero sugere quantidade inteira', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(listSheet());
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('add: 0 | Erva', 'Inventário'))
+        );
+
+        expect(res.body.data.choices).toEqual([
+            { name: 'Quantidade inteira: add: 1 | Seu item aqui', value: 'add: 1 | Seu item aqui' }
+        ]);
+    });
+
+    it('value em secao especial responde vazio mesmo com atributo LIST', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithSection({
+                attributes: {
+                    sections: [
+                        {
+                            name: 'Descrição',
+                            position: 0,
+                            type: 1,
+                            attributes: [
+                                {
+                                    name: 'Inventário',
+                                    value: { items: [{ name: 'Poção', quantity: 2 }] },
+                                    position: 0,
+                                    type: 3
+                                }
+                            ]
+                        }
+                    ]
+                }
+            })
+        );
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('add: 1 | Erva', 'Inventário', 'Descrição'))
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.type).toBe(8);
+        expect(res.body.data.choices).toEqual([]);
+    });
+
+    it.each([
+        ['valor null', null],
+        ['valor primitivo legado', 'legado']
+    ])('LIST com %s responde vazio sem throw', async (_title, rawValue) => {
+        mockDb.sheets.findFirst.mockResolvedValue(
+            sheetWithSection({
+                attributes: {
+                    sections: [
+                        {
+                            name: 'Atributos',
+                            position: 0,
+                            type: 0,
+                            attributes: [{ name: 'Inventário', value: rawValue, position: 0, type: 3 }]
+                        }
+                    ]
+                }
+            })
+        );
+
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction(valueCtx('del: ', 'Inventário'))
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.type).toBe(8);
+        expect(res.body.data.choices).toEqual([]);
+    });
+
     it('BAR +5 projeta novo valor', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(barSheet({ actual: 10, max: 20, min: 0, step: 1 }));
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('+5', '4', 'Vida')));
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('+5', 'Vida')));
 
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('15/20');
@@ -625,16 +903,38 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
     it('BAR -3 projeta novo valor', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(barSheet({ actual: 10, max: 20, min: 0, step: 1 }));
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('-3', '4', 'Vida')));
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('-3', 'Vida')));
 
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('7/20');
     });
 
+    it('BAR aceita virgula decimal no modificador', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(barSheet({ actual: 10, max: 20, min: 0, step: 1 }));
+
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('+2,5', 'Vida')));
+
+        expect(res.status).toBe(200);
+        expect(JSON.stringify(res.body.data.choices)).toContain('12.5/20');
+    });
+
+    it('BAR sem step cai para passo 1 sem +undefined', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(barSheet({ actual: 10, max: 20, min: 0 }));
+
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('', 'Vida')));
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.choices).toEqual([
+            { name: '+1', value: '+1' },
+            { name: '-1', value: '-1' },
+            { name: 'Exemplo: 10/100', value: '10/100' }
+        ]);
+    });
+
     it('BAR x/y ecoa valor', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(barSheet({ actual: 10, max: 20, min: 0, step: 1 }));
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('10/100', '4', 'Vida')));
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('10/100', 'Vida')));
 
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('10/100');
@@ -643,7 +943,7 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
     it('BAR texto livre sugere passos', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(barSheet({ actual: 10, max: 20, min: 0, step: 1 }));
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('xyz', '4', 'Vida')));
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('xyz', 'Vida')));
 
         expect(res.status).toBe(200);
         expect(res.body.data.choices.length).toBeGreaterThan(0);
@@ -652,31 +952,12 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
     it('BAR sem valor atual sugere exemplo', async () => {
         mockDb.sheets.findFirst.mockResolvedValue(barSheet({}));
 
-        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('', '4', 'Vida')));
+        const res = await postSignedInteraction(app, buildAutocompleteInteraction(valueCtx('', 'Vida')));
 
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('50/100');
     });
 
-    it('position com valor sugere posicao correspondente', async () => {
-        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
-
-        const res = await postSignedInteraction(
-            app,
-            buildAutocompleteInteraction({
-                name: 'sheet',
-                focusedOption: { name: 'position', type: 3, value: '1' },
-                options: [
-                    { name: 'sheet_name', type: 3, value: 'Test Sheet' },
-                    { name: 'section', type: 3, value: 'Atributos' },
-                    { name: 'attribute', type: 3, value: 'Força' }
-                ]
-            })
-        );
-
-        expect(res.status).toBe(200);
-        expect(res.body.data.choices.length).toBeGreaterThan(0);
-    });
 });
 
 describe('/sheet confirmacao com nome invalido e falhas de rede', () => {
@@ -687,22 +968,28 @@ describe('/sheet confirmacao com nome invalido e falhas de rede', () => {
         return lastWebhookBody(mockRest);
     };
 
-    it('confirmar com caracteres invalidos responde erro e nao cria', async () => {
-        const confirmId = findActionId(await promptNew('Ruim$Nome'), '$a$confirm-new-sheet|');
+    it('nome invalido responde erro direto, sem botoes de confirmacao', async () => {
+        const body = await promptNew('Ruim$Nome');
 
-        await postCommandAndWaitReply(app, buildComponentInteraction({ componentId: confirmId }));
-
+        expect(body.content).toContain('O nome da ficha possui caracteres inválidos');
+        expect(JSON.stringify(body.components ?? [])).not.toContain('confirm-new-sheet');
         expect(mockDb.sheets.create).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
     });
 
-    it('confirmar com nome longo responde erro e nao cria', async () => {
-        const confirmId = findActionId(await promptNew('x'.repeat(33)), '$a$confirm-new-sheet|');
+    it('nome longo responde erro direto, sem botoes de confirmacao', async () => {
+        const body = await promptNew('x'.repeat(33));
 
-        await postCommandAndWaitReply(app, buildComponentInteraction({ componentId: confirmId }));
-
+        expect(body.content).toContain('O nome da ficha é muito grande, o limite é de 32 caracteres');
+        expect(JSON.stringify(body.components ?? [])).not.toContain('confirm-new-sheet');
         expect(mockDb.sheets.create).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+    });
+
+    it('confirmacao escapa mencao no nome exibido', async () => {
+        const body = await promptNew('@everyone');
+
+        expect(body.content).not.toContain('@everyone');
+        expect(body.content).toContain('@' + '\u200b');
+        expect(JSON.stringify(body.components)).toContain('$a$confirm-new-sheet|');
     });
 
     it('falha no patch ainda conclui a criacao (catch coberto)', async () => {

@@ -175,6 +175,27 @@ describe('diceRoller', () => {
     it('operador solto retorna o proprio token (quirk)', () => {
         expect(diceRoller('+')).toBe('+');
     });
+
+    it('dado simples expoe final igual ao valor exibido (soma)', () => {
+        const result = diceRoller('3d1');
+        expect(result.final).toBe(3);
+        expect(formatDiceStringOutput(result)).toBe('3d1 = [1, 1, 1] = 3');
+        expect(formatDiceEmbedOutput(result).toJSON().description).not.toContain('Resultado');
+    });
+
+    it('d20 simples expoe final entre 1 e 20', () => {
+        const result = diceRoller('20');
+        expect(result.final).toBe(result.sum);
+        expect(result.final).toBeGreaterThanOrEqual(1);
+        expect(result.final).toBeLessThanOrEqual(20);
+    });
+
+    it('vantagem/desvantagem/comparadores simples expoem o valor exibido', () => {
+        expect(diceRoller('2d1v').final).toBe(1);
+        expect(diceRoller('2d1d1').final).toBe(1);
+        expect(diceRoller('3d1<2').final).toBe(3);
+        expect(diceRoller('3d1>1').final).toBe(0);
+    });
 });
 
 describe('formatDiceEmbedOutput', () => {

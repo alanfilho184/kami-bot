@@ -187,6 +187,15 @@ class Interaction {
             });
 
             user = newUser as User & users_config;
+        } else if (user.email === null && user.username !== this.user.preferred_nick) {
+            // Conta só do bot acompanha o nick do Discord. Conta do site (email
+            // preenchido) mantém o username escolhido no cadastro.
+            try {
+                await UserController.updateUsernameById(user.id, this.user.preferred_nick);
+                user.username = this.user.preferred_nick;
+            } catch (err) {
+                logger.warn(err, { event: 'user.username.refresh_failed', user_id: user.id });
+            }
         }
 
         this.kami_user = {

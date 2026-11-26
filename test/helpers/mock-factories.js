@@ -61,6 +61,18 @@ function normalizeBuilders(value) {
     return value;
 }
 
+/**
+ * Retorna o `body` da última chamada `rest.post` (followUp) normalizado para
+ * JSON puro, pelo mesmo motivo do lastWebhookBody: followUp recebe builders
+ * crus e os campos vivem dentro de `.data` até o toJSON.
+ */
+function lastFollowUpBody(mockRest) {
+    const calls = mockRest.post.mock.calls;
+    const last = calls[calls.length - 1];
+    const body = last?.[1]?.body ?? {};
+    return normalizeBuilders(body);
+}
+
 /** Usuário fake pronto para ser retornado por db.users.findUnique/create. */
 function fakeUserRow(overrides = {}) {
     return {
@@ -101,6 +113,7 @@ function setupDefaultDbMocks(mockDb, userOverrides = {}) {
 
     mockDb.users.findUnique.mockResolvedValue(fakeUser);
     mockDb.users.findFirst.mockResolvedValue(fakeUser);
+    mockDb.users.findMany.mockResolvedValue([fakeUser]);
     mockDb.users.create.mockResolvedValue(fakeUser);
     mockDb.users.update.mockResolvedValue(fakeUser);
 
@@ -202,6 +215,7 @@ function findActionId(body, prefix) {
 module.exports = {
     setupDefaultRestMocks,
     lastWebhookBody,
+    lastFollowUpBody,
     fakeUserRow,
     fakeSheetRow,
     setupDefaultDbMocks,

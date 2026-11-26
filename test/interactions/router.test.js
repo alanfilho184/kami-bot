@@ -47,7 +47,9 @@ describe('Rota POST /interactions', () => {
         // acknowledge(true) => flag ephemeral presente
         expect(res.body.data.flags).toBe(InteractionResponseFlags.EPHEMERAL);
 
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Comando não encontrado') })
+        );
     });
 
     it('responde "command not found" para componente desconhecido', async () => {
@@ -57,7 +59,9 @@ describe('Rota POST /interactions', () => {
 
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE);
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Comando não encontrado') })
+        );
     });
 
     it('funciona em DM (sem guild_id)', async () => {

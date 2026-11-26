@@ -1,5 +1,6 @@
 import { EmbedBuilder, ButtonBuilder } from '@discordjs/builders';
 import { Interaction } from '../../resources/utils/interaction-handler';
+import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import { localization } from '../../resources/localization';
 import config from '../../configs/config';
 import { DateTime } from 'luxon';
@@ -72,10 +73,7 @@ export default {
             .setColor(parseInt(config.EMBED_COLOR))
             .setTimestamp(Date.now())
             .setFooter({
-                text: localization(language, 'embed|footer', [
-                    { replace: '$version$', value: config.VERSION },
-                    { replace: '$year$', value: new Date().getFullYear().toString() }
-                ])
+                text: buildEmbedFooter()
             });
 
         const supportButton = new ButtonBuilder()

@@ -7,9 +7,8 @@ import { Routes } from 'discord-api-types/v10';
 import { EmbedBuilder } from '@discordjs/builders';
 import os from 'os-utils';
 import logger from '../configs/logger';
-import { localization } from '../resources/localization';
-import { Available_Languages } from '../types/enums';
 import { renderStatusImage, STATUS_IMAGE_EXTENSION, STATUS_IMAGE_MIME } from '../resources/utils/status-image';
+import { buildEmbedFooter } from '../resources/utils/embed-footer';
 import metrics from '../resources/utils/metrics';
 import { measureClockOffset as probeClockOffset } from '../resources/utils/clock-offset';
 import { performance } from 'node:perf_hooks';
@@ -659,10 +658,7 @@ class BotStatus {
                     botStatusEmbed.setImage(`attachment://${fileName}`);
                     botStatusEmbed.setTimestamp(Date.now());
                     botStatusEmbed.setFooter({
-                        text: localization(Available_Languages['pt-br'], 'embed|footer', [
-                            { replace: '$version$', value: config.VERSION },
-                            { replace: '$year$', value: new Date().getFullYear().toString() }
-                        ])
+                        text: buildEmbedFooter()
                     });
 
                     const uploadStartedAt = performance.now();

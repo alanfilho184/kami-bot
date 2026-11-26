@@ -2,6 +2,7 @@ import { EmbedBuilder, ButtonBuilder } from '@discordjs/builders';
 import os from 'os-utils';
 import process from 'node:process';
 import { Interaction } from '../../resources/utils/interaction-handler';
+import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import config from '../../configs/config';
 import { localization } from '../../resources/localization';
 import db from '../../configs/database';
@@ -96,10 +97,7 @@ export default {
 
         botInfoEmbed.setTimestamp(Date.now());
         botInfoEmbed.setFooter({
-            text: localization(language, 'embed|footer', [
-                { replace: '$version$', value: config.VERSION },
-                { replace: '$year$', value: new Date().getFullYear().toString() }
-            ])
+            text: buildEmbedFooter()
         });
 
         const supportButton = new ButtonBuilder()

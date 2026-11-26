@@ -259,10 +259,23 @@ function connect(): void {
         }
 
         lastConnectErrorAt = now;
-        logger.warn(`Kami site Socket.IO connection error: ${error instanceof Error ? error.message : String(error)}`, {
-            event: 'sheet.sync.connect_error',
-            error
-        });
+        if (config.NODE_ENV == 'development') {
+            logger.info(
+                `Kami site Socket.IO connection error: ${error instanceof Error ? error.message : String(error)}`,
+                {
+                    event: 'sheet.sync.connect_error',
+                    error
+                }
+            );
+        } else {
+            logger.warn(
+                `Kami site Socket.IO connection error: ${error instanceof Error ? error.message : String(error)}`,
+                {
+                    event: 'sheet.sync.connect_error',
+                    error
+                }
+            );
+        }
     });
 
     socket.on('sheet.created', value => {

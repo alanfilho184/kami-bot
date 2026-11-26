@@ -1,4 +1,4 @@
-import { buildSheetTooComplexContent, createSheetEmbed, SheetTooComplexError } from '../../commands/sheet/sheet-send';
+import { buildSheetTooComplexContent, createSheetRender, SheetTooComplexError } from '../../commands/sheet/sheet-send';
 import SheetController from '../../controllers/sheet.controller';
 import rest from '../../configs/rest';
 import { Routes } from 'discord-api-types/rest/v10';
@@ -149,20 +149,34 @@ async function syncSheetNow(data: {
         let embeds;
 
         try {
-            embeds = createSheetEmbed({ ...data.sheet, user }, language);
+            const render = createSheetRender({ ...data.sheet, user }, language);
+
+            embeds = render.embeds;
+
+            if (render.limitations.truncated) {
+                logger.info('Sheet render is limited on Discord.', {
+                    event: 'sheet.render.limited',
+                    sheet_id: data.sheet.id,
+                    count: render.limitations.reasons.length,
+                    total_length: render.limitations.totalLength
+                });
+            }
         } catch (err) {
             if (err instanceof SheetTooComplexError) {
                 const irtSheets = (await SheetController.getIrtSheetBySheetId(data.sheet.id)) ?? [];
-                const content = buildSheetTooComplexContent({ ...data.sheet, user }, language);
+                const content = buildSheetTooComplexContent({ ...data.sheet, user }, language, err);
 
                 if (irtSheets.length > 0) {
                     await deactivateIrtSheets(irtSheets, { content });
                 }
 
-                logger.warn(`IRT sync for sheet ${data.sheet.id} deactivated: sheet is too complex for Discord.`, {
-                    event: 'sheet.sync.too_complex',
+                logger.warn('Sheet is too complex for Discord; IRT deactivated.', {
+                    event: 'sheet.render.too_complex',
                     sheet_id: data.sheet.id,
-                    sync_failures: irtSheets.length
+                    reason: err.reason,
+                    count: err.details?.count,
+                    limit: err.details?.limit,
+                    deactivated: irtSheets.length
                 });
 
                 return {

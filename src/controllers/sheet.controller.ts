@@ -145,23 +145,6 @@ export default class SheetController {
         );
     }
 
-    static async getByUsernameAndSheetName(username: string, sheetName: string): Promise<Sheet | null> {
-        const user = await db.users.findUnique({ where: { username: username } });
-
-        if (user) {
-            return toSheet(
-                await db.sheets.findFirst({
-                    where: {
-                        user_id: user.id,
-                        sheet_name: sheetName
-                    }
-                })
-            );
-        } else {
-            return null;
-        }
-    }
-
     static async getAllSheetsHead(): Promise<Sheet_Head[] | null> {
         return toSheetHeadArray(
             await db.sheets.findMany({

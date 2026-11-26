@@ -51,7 +51,9 @@ describe('/support', () => {
         expect(mockRest.put).toHaveBeenCalledTimes(1);
 
         // 2) confirmacao efemera ao usuario
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Mensagem enviada com sucesso') })
+        );
         expect(mockDb.logs.create).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({ action_target: 'support', status: 'SUCCESS' })
@@ -63,7 +65,9 @@ describe('/support', () => {
         const res = await postCommandAndWaitReply(app, buildCommandInteraction({ name: 'support' }));
 
         expect(res.status).toBe(200);
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Ocorreu um erro ao executar o comando') })
+        );
         expect(mockDb.logs.create).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({ action_target: 'support', status: 'FAILED' })

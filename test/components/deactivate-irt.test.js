@@ -10,6 +10,7 @@ const { ready } = appModule;
 const rest = require('../../src/configs/rest').default;
 const db = require('../../src/configs/database').default;
 const {
+    fakeSheetRow,
     lastWebhookBody,
     setupDefaultDbMocks,
     setupDefaultRestMocks
@@ -51,6 +52,37 @@ describe('Componente deactivate-irt', () => {
             expect.stringContaining('/channels/222222222222222222/messages/111111111111111111'),
             expect.anything()
         );
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({
+                content: expect.stringContaining('A sincronização desta ficha nessa mensagem foi desativada')
+            })
+        );
+    });
+
+    it('mantém o link da ficha no aviso de sincronização desativada', async () => {
+        mockDb.irt_sheets.findFirst.mockResolvedValue({
+            id: 5,
+            sheet_id: 10,
+            user_id: 1,
+            msg_id: '111111111111111111',
+            channel_id: '222222222222222222'
+        });
+        mockDb.sheets.findUnique.mockResolvedValue(fakeSheetRow({ id: 10, user_id: 1 }));
+
+        await postCommandAndWaitReply(
+            app,
+            buildComponentInteraction({ componentId: 'deactivate-irt|111111111111111111' })
+        );
+
+        const buttons = (lastWebhookBody(mockRest).components ?? []).flatMap(row => row.components ?? []);
+
+        expect(buttons).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    style: 5,
+                    url: 'https://kamiapp.com.br/1/ficha/Test%20Sheet?id=10'
+                })
+            ])
+        );
     });
 });

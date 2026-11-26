@@ -50,7 +50,9 @@ describe('/sheet_configure_access', () => {
         expect(mockDb.sheets.update).toHaveBeenCalledWith(
             expect.objectContaining({ data: expect.objectContaining({ is_public: true }) })
         );
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Ficha atualizada para pública com sucesso.') })
+        );
     });
 
     it('ficha inexistente responde sheet-not-found', async () => {
@@ -83,7 +85,9 @@ describe('/sheet_configure_access', () => {
         );
 
         expect(mockDb.sheets.update).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Argumentos inválidos para o comando') })
+        );
     });
 
     it('visibilidade private torna a ficha privada', async () => {

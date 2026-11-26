@@ -17,7 +17,52 @@ import logger from '../../configs/logger';
 import { Sheet_Name } from '../../types/validations';
 import syncSheet from '../../resources/utils/sync-sheet';
 import migrateLegacySheet from '../../resources/utils/migrate-legacy-sheet';
-import { buildSheetSiteUrl, isSpecialSection } from '../../resources/utils/sheet-site';
+import { buildSheetSiteUrl } from '../../resources/utils/sheet-site';
+import { getEditBlock } from '../../resources/utils/sheet-editability';
+import { formatAttributeChoice, formatSectionChoice } from '../../resources/utils/sheet-labels';
+
+/** Mesmo trim + vírgula→ponto que o service aplica antes de validar números. */
+function normalizeDecimal(value: string): string {
+    return value.trim().replace(',', '.');
+}
+
+/** Erro amigável de nome de ficha inválido, usado antes de publicar botões. */
+function getSheetNameError(language: Available_Languages, err: any): string {
+    if (err?.code === 'Exceeded the maximum of 32 characters') {
+        return localization(language, 'sheet|error-sheet-name-too-long');
+    }
+
+    if (err?.code === 'Contains invalid characters') {
+        return localization(language, 'sheet|error-sheet-name-invalid');
+    }
+
+    logger.logText('ERROR', `Unknown sheet name validation error: ${err}`);
+
+    return localization(language, 'sheet|error-sheet-name-invalid');
+}
+
+/** Neutraliza menção e limita o nome exibido na confirmação pública. */
+function formatSheetNameForDisplay(name: string, maxLength = 100): string {
+    const escaped = `${name}`.replace(/@/g, '@\u200b');
+
+    return escaped.length > maxLength ? `${escaped.slice(0, Math.max(0, maxLength - 1))}…` : escaped;
+}
+
+/**
+ * Quantidade de item de lista: a lista é uma contagem, então só inteiro
+ * positivo é uma sugestão válida ("2.5" e "0" nunca são ecoados).
+ */
+function parseListQuantity(value: string): number | null {
+    const normalized = normalizeDecimal(value);
+
+    if (!/^\d+$/.test(normalized)) {
+        return null;
+    }
+
+    const quantity = Number(normalized);
+
+    return Number.isInteger(quantity) && quantity > 0 ? quantity : null;
+}
 
 export default {
     ownerOnly: false,
@@ -43,34 +88,6 @@ export default {
                 autocomplete: true
             },
             {
-                name: 'tipo_de_componente',
-                description: 'O tipo de componente do atributo (tem maior efeito na ficha do site).',
-                type: 'STRING',
-                required: true,
-                choices: [
-                    {
-                        name: 'Texto',
-                        return: Attribute_Type.TEXT
-                    },
-                    {
-                        name: 'Número',
-                        return: Attribute_Type.NUMBER
-                    },
-                    {
-                        name: 'Imagem',
-                        return: Attribute_Type.IMAGE
-                    },
-                    {
-                        name: 'Lista',
-                        return: Attribute_Type.LIST
-                    },
-                    {
-                        name: 'Barra de progresso',
-                        return: Attribute_Type.BAR
-                    }
-                ]
-            },
-            {
                 name: 'secao',
                 description: 'Nome da seção que deseja adicionar/editar na sua ficha.',
                 type: 'STRING',
@@ -90,13 +107,6 @@ export default {
                 type: 'STRING',
                 required: true,
                 autocomplete: true
-            },
-            {
-                name: 'posicao',
-                description: 'A posição do atributo na ficha (seção|numero_posicao). Ex: Poderes|3',
-                type: 'STRING',
-                required: false,
-                autocomplete: true
             }
         ],
         'en-us': [
@@ -106,34 +116,6 @@ export default {
                 type: 'STRING',
                 required: true,
                 autocomplete: true
-            },
-            {
-                name: 'component_type',
-                description: 'The attribute component type (has a greater effect on the web version).',
-                type: 'STRING',
-                required: true,
-                choices: [
-                    {
-                        name: 'Text',
-                        return: Attribute_Type.TEXT
-                    },
-                    {
-                        name: 'Number',
-                        return: Attribute_Type.NUMBER
-                    },
-                    {
-                        name: 'Image',
-                        return: Attribute_Type.IMAGE
-                    },
-                    {
-                        name: 'List',
-                        return: Attribute_Type.LIST
-                    },
-                    {
-                        name: 'Progress bar',
-                        return: Attribute_Type.BAR
-                    }
-                ]
             },
             {
                 name: 'section',
@@ -155,13 +137,6 @@ export default {
                 type: 'STRING',
                 required: true,
                 autocomplete: true
-            },
-            {
-                name: 'position',
-                description: 'The attribute position in the sheet (section|position_number). Ex: Powers|3',
-                type: 'STRING',
-                required: false,
-                autocomplete: true
             }
         ]
     },
@@ -169,11 +144,9 @@ export default {
     category: Command_Category.SHEET_ALTER,
     run: async (int: Interaction, language: Available_Languages) => {
         const sheetName = int.getArgs().get('sheet_name').value;
-        const componentType = int.getArgs().get('component_type').value;
         const section = int.getArgs().get('section').value;
         const attribute = int.getArgs().get('attribute').value;
         const value = int.getArgs().get('value').value;
-        const position = int.getArgs().get('position')?.value;
 
         let sheet = await SheetController.getByUserIdAndSheetName(int.kami_user?.id!, sheetName);
 
@@ -184,6 +157,16 @@ export default {
                 return int.reply({
                     content: localization(language, 'sheet|sheet-limit-reached')
                 });
+            }
+
+            // O nome é validado antes de qualquer botão: nome inválido não
+            // chega ao fluxo de confirmação e não precisa de novo clique.
+            let confirmedSheetName: string;
+
+            try {
+                confirmedSheetName = new Sheet_Name(sheetName).sheet_name;
+            } catch (err: any) {
+                return int.reply({ content: getSheetNameError(language, err) });
             }
 
             const tempId = randomUUID();
@@ -204,7 +187,7 @@ export default {
                 content: localization(language, 'sheet|confirm-new-sheet-message', [
                     {
                         replace: '$sheet$',
-                        value: sheetName
+                        value: formatSheetNameForDisplay(confirmedSheetName)
                     }
                 ]),
                 components: [actionRow]
@@ -214,32 +197,7 @@ export default {
                 action: async (comp: Interaction) => {
                     comp.acknowledge();
 
-                    let newSheetName = sheetName;
-
-                    try {
-                        newSheetName = new Sheet_Name(sheetName).sheet_name;
-                    } catch (err: any) {
-                        let errorMsg = '';
-                        if (err.code == 'Exceeded the maximum of 32 characters') {
-                            errorMsg = localization(language, 'sheet|error-sheet-name-too-long');
-                        } else if (err.code == 'Contains invalid characters') {
-                            errorMsg = localization(language, 'sheet|error-sheet-name-invalid');
-                        } else {
-                            errorMsg = localization(language, 'sheet|error-sheet-name-invalid');
-                            logger.logText('ERROR', `Unknown sheet name validation error: ${err}`);
-                        }
-
-                        rest.patch(Routes.webhookMessage(int.application_id, comp.token, msg.id), {
-                            body: {
-                                content: errorMsg,
-                                components: []
-                            },
-                            headers: {
-                                'Content-Type': 'application/json'
-                            }
-                        });
-                        return;
-                    }
+                    const newSheetName = confirmedSheetName;
 
                     const newSheet = SheetServices.prepareNewSheet(newSheetName, int.kami_user?.id!);
                     sheet = await SheetController.create(newSheet);
@@ -307,37 +265,33 @@ export default {
             sheet = (await migrateLegacySheet(sheet)) ?? sheet;
         }
 
-        const existingSection = sheet.attributes.sections.find(s => s.name === section);
+        // O tipo nunca é escolhido pelo usuário: editar mantém o tipo atual do
+        // atributo e criar sempre gera TEXT. Seção/atributo especiais só existem
+        // no site e são bloqueados antes de qualquer validação.
+        const editBlock = getEditBlock(sheet, section, attribute);
 
-        if (existingSection && isSpecialSection(existingSection)) {
+        if (editBlock.blocked) {
             return int.reply({
-                content: localization(language, 'sheet|edit-on-site', [
-                    { replace: '$url$', value: buildSheetSiteUrl(sheet) }
-                ])
+                content: localization(
+                    language,
+                    editBlock.reason === 'special-attribute' ? 'sheet|attribute-edit-on-site' : 'sheet|edit-on-site',
+                    [{ replace: '$url$', value: buildSheetSiteUrl(sheet) }]
+                )
             });
         }
 
-        const existingAttribute = existingSection?.attributes.find(a => a.name === attribute);
+        const existingAttribute = sheet.attributes.sections
+            .find(s => s.name === section)
+            ?.attributes.find(a => a.name === attribute);
 
-        if (
-            existingAttribute &&
-            (Number(existingAttribute.type) === Attribute_Type.STATUS ||
-                Number(existingAttribute.type) === Attribute_Type.TABLE)
-        ) {
-            return int.reply({
-                content: localization(language, 'sheet|attribute-edit-on-site', [
-                    { replace: '$url$', value: buildSheetSiteUrl(sheet) }
-                ])
-            });
-        }
+        const attributeType: Attribute_Type = existingAttribute ? Number(existingAttribute.type) : Attribute_Type.TEXT;
 
         let validatedSheet = await SheetServices.validateModification(
             sheet,
-            componentType,
+            attributeType,
             section,
             attribute,
-            value,
-            position
+            value
         );
 
         if (validatedSheet instanceof Array) {
@@ -374,704 +328,500 @@ export default {
         }
     },
     async autocomplete(int: Interaction, language: Available_Languages) {
-        let focused = int.data.options!.filter(arg => {
-            if (arg.focused === true) {
-                return arg;
+        try {
+            let focused = int.data.options?.find(arg => arg.focused === true);
+
+            if (!focused || !focused.name) {
+                return int.autocomplete([]);
             }
-        })[0];
 
-        if (focused.name === 'sheet_name') {
-            const sheets = sheetNameCache.get(int.kami_user?.id!);
+            if (focused.name === 'sheet_name') {
+                const userId = int.kami_user?.id;
 
-            if (sheets) {
-                let sheetNames: Set<string> = new Set();
-                let sheetsNamesArray: { name: string; value: string }[] = [];
-
-                let search = similaritySearch(int.getArgs().get('sheet_name').value, sheets);
-
-                for (let s = 0; s < 6; s++) {
-                    if (sheetNames.size <= 6 && search.allMatches[s]) {
-                        sheetNames.add(search.allMatches[s].value);
-                    }
-                }
-
-                for (let sheet of sheetNames) {
-                    sheetsNamesArray.push({
-                        name: sheet,
-                        value: sheet
-                    });
-                }
-
-                int.autocomplete(sheetsNamesArray);
-            } else {
-                int.autocomplete([]);
-            }
-        } else if (focused.name === 'section') {
-            if (int.getArgs().get('sheet_name')) {
-                let sheet = await SheetController.getByUserIdAndSheetName(
-                    int.kami_user?.id!,
-                    int.getArgs().get('sheet_name').value
-                );
-
-                if (!sheet) {
+                if (!userId) {
                     return int.autocomplete([]);
-                } else {
-                    if (sheet.legacy == true) {
-                        sheet = (await migrateLegacySheet(sheet)) ?? sheet;
+                }
+
+                let sheets = sheetNameCache.get(userId);
+
+                if (!sheets) {
+                    // O cache é carregado no boot; ainda assim, se estiver vazio
+                    // para este usuário, uma consulta preenche o cache e as
+                    // próximas teclas ficam locais.
+                    const userSheets = await SheetController.getByUserId(userId);
+
+                    if (userSheets) {
+                        for (const userSheet of userSheets) {
+                            sheetNameCache.upsert(userSheet.user_id, userSheet.id, userSheet.sheet_name);
+                        }
                     }
 
-                    let sections: Set<string> = new Set();
-                    let sectionsArray: { name: string; value: string }[] = [];
+                    sheets = sheetNameCache.get(userId);
+                }
 
-                    for (let section of sheet.attributes.sections) {
-                        sections.add(section.name);
-                    }
+                if (sheets) {
+                    let sheetNames: Set<string> = new Set();
+                    let sheetsNamesArray: { name: string; value: string }[] = [];
 
-                    let search = similaritySearch(int.getArgs().get('section').value, Array.from(sections));
+                    let search = similaritySearch(int.getArgs().get('sheet_name').value, sheets);
 
                     for (let s = 0; s < 6; s++) {
-                        if (sectionsArray.length <= 6 && search.allMatches[s]) {
-                            sectionsArray.push({
-                                name: search.allMatches[s].value,
-                                value: search.allMatches[s].value
-                            });
+                        if (sheetNames.size <= 6 && search.allMatches[s]) {
+                            sheetNames.add(search.allMatches[s].value);
                         }
                     }
 
-                    int.autocomplete(sectionsArray);
-                }
-            } else {
-                int.autocomplete([]);
-            }
-        } else if (focused.name === 'attribute') {
-            if (int.getArgs().get('sheet_name')) {
-                let sheet = await SheetController.getByUserIdAndSheetName(
-                    int.kami_user?.id!,
-                    int.getArgs().get('sheet_name').value
-                );
-
-                if (!sheet) {
-                    return int.autocomplete([]);
-                } else {
-                    if (sheet.legacy == true) {
-                        sheet = (await migrateLegacySheet(sheet)) ?? sheet;
+                    for (let sheet of sheetNames) {
+                        sheetsNamesArray.push({
+                            name: sheet,
+                            value: sheet
+                        });
                     }
 
-                    let attributes: Set<string> = new Set();
-                    let attributesArray: { name: string; value: string }[] = [];
-                    let section = sheet.attributes.sections.find(s => s.name === int.getArgs().get('section').value);
+                    int.autocomplete(sheetsNamesArray);
+                } else {
+                    int.autocomplete([]);
+                }
+            } else if (focused.name === 'section') {
+                if (int.getArgs().get('sheet_name')) {
+                    let sheet = await SheetController.getByUserIdAndSheetName(
+                        int.kami_user?.id!,
+                        int.getArgs().get('sheet_name').value
+                    );
 
-                    if (!section) {
+                    if (!sheet) {
                         return int.autocomplete([]);
                     } else {
-                        for (let attribute of section.attributes) {
-                            attributes.add(attribute.name);
+                        if (sheet.legacy == true) {
+                            sheet = (await migrateLegacySheet(sheet)) ?? sheet;
                         }
 
-                        let search = similaritySearch(int.getArgs().get('attribute').value, Array.from(attributes));
+                        let sections: Map<string, number> = new Map();
+                        let sectionsArray: { name: string; value: string }[] = [];
+
+                        for (let section of sheet.attributes.sections) {
+                            sections.set(section.name, Number(section.type));
+                        }
+
+                        let search = similaritySearch(int.getArgs().get('section').value, Array.from(sections.keys()));
 
                         for (let s = 0; s < 6; s++) {
-                            if (attributesArray.length <= 6 && search.allMatches[s]) {
-                                attributesArray.push({
-                                    name: search.allMatches[s].value,
-                                    value: search.allMatches[s].value
+                            if (sectionsArray.length <= 6 && search.allMatches[s]) {
+                                const sectionName = search.allMatches[s].value;
+                                const label = formatSectionChoice(sectionName, sections.get(sectionName)!);
+
+                                if (!label) {
+                                    continue;
+                                }
+
+                                sectionsArray.push({
+                                    name: label,
+                                    value: sectionName
                                 });
                             }
                         }
 
-                        int.autocomplete(attributesArray);
+                        int.autocomplete(sectionsArray);
                     }
+                } else {
+                    int.autocomplete([]);
                 }
-            } else {
-                int.autocomplete([]);
-            }
-        } else if (focused.name === 'value') {
-            if (int.getArgs().get('sheet_name')) {
+            } else if (focused.name === 'attribute') {
+                if (int.getArgs().get('sheet_name')) {
+                    let sheet = await SheetController.getByUserIdAndSheetName(
+                        int.kami_user?.id!,
+                        int.getArgs().get('sheet_name').value
+                    );
+
+                    if (!sheet) {
+                        return int.autocomplete([]);
+                    } else {
+                        if (sheet.legacy == true) {
+                            sheet = (await migrateLegacySheet(sheet)) ?? sheet;
+                        }
+
+                        let section = sheet.attributes.sections.find(s => s.name === int.getArgs().get('section').value);
+
+                        if (!section) {
+                            return int.autocomplete([]);
+                        } else {
+                            let attributes: Map<string, Attribute_Type> = new Map();
+
+                            for (let attribute of section.attributes) {
+                                attributes.set(attribute.name, Number(attribute.type));
+                            }
+
+                            let search = similaritySearch(
+                                int.getArgs().get('attribute').value,
+                                Array.from(attributes.keys())
+                            );
+
+                            let autocompleteItems: { name: string; value: string }[] = [];
+
+                            for (let s = 0; s < 6; s++) {
+                                const match = search.allMatches[s];
+
+                                if (autocompleteItems.length <= 6 && match) {
+                                    const label = formatAttributeChoice(
+                                        match.value,
+                                        attributes.get(match.value)!
+                                    );
+
+                                    if (!label) {
+                                        continue;
+                                    }
+
+                                    autocompleteItems.push({
+                                        name: label,
+                                        value: match.value
+                                    });
+                                }
+                            }
+
+                            int.autocomplete(autocompleteItems);
+                        }
+                    }
+                } else {
+                    int.autocomplete([]);
+                }
+            } else if (focused.name === 'value') {
+                // O tipo do valor é o do atributo existente: editar nunca troca o
+                // tipo e criar sempre gera TEXT, então não há mais escolha de
+                // componente (`component_type`) neste comando.
+                if (!int.getArgs().get('sheet_name')) {
+                    return int.autocomplete([]);
+                }
+
                 let sheet = await SheetController.getByUserIdAndSheetName(
                     int.kami_user?.id!,
                     int.getArgs().get('sheet_name').value
                 );
 
                 if (!sheet) {
-                    if (
-                        int.getArgs().get('component_type') &&
-                        int.getArgs().get('component_type').value == Attribute_Type.LIST
-                    ) {
-                        let value = int.getArgs().get('value').value;
+                    return int.autocomplete([]);
+                }
 
-                        if (value.trim() == '') {
+                if (sheet.legacy == true) {
+                    sheet = (await migrateLegacySheet(sheet)) ?? sheet;
+                }
+
+                const sectionName = int.getArgs().get('section')?.value ?? '';
+                const attributeName = int.getArgs().get('attribute')?.value ?? '';
+
+                // Seção especial ou atributo status/tabela só editam no site.
+                if (getEditBlock(sheet, sectionName, attributeName).blocked) {
+                    return int.autocomplete([]);
+                }
+
+                const focusedAttribute = sheet.attributes.sections
+                    .find(s => s.name === int.getArgs().get('section').value)
+                    ?.attributes.find(a => a.name === int.getArgs().get('attribute').value);
+
+                if (!focusedAttribute) {
+                    return int.autocomplete([]);
+                }
+
+                const focusedType = Number(focusedAttribute.type);
+
+                if (focusedType === Attribute_Type.LIST) {
+                    let value = int.getArgs().get('value').value;
+
+                    if (value.trim() == '') {
+                        return int.autocomplete([
+                            {
+                                name: 'add: 1 | item de exemplo (adicione um item)',
+                                value: 'add: 1 | item de exemplo'
+                            },
+                            {
+                                name: 'del: item de exemplo (remova um item)',
+                                value: 'del: item de exemplo'
+                            },
+                            {
+                                name: 'mod item 1: 2 | item de exemplo (edite um item)',
+                                value: 'mod item 1: 2 | item de exemplo'
+                            }
+                        ]);
+                    }
+
+                    const listValue = focusedAttribute.value as unknown as
+                        | { items?: Array<{ name: string; quantity: number }> }
+                        | null
+                        | undefined;
+                    const listItems = listValue?.items ?? [];
+
+                    let action = similaritySearch(value.split(' ')[0], ['add', 'del', 'mod']).bestMatch.value;
+
+                    if (action == 'add') {
+                        let rawQuantity = '';
+                        try {
+                            rawQuantity = value.split(':')[1].split('|')[0];
+                        } catch (err) {
+                            rawQuantity = '';
+                        }
+
+                        let item = '';
+                        try {
+                            item = value.split('|')[1].trim();
+                        } catch (err) {
+                            item = '';
+                        }
+
+                        const quantity = parseListQuantity(rawQuantity);
+
+                        // Quantidade digitada inválida (decimal, zero, sinal...):
+                        // mostra o formato correto em vez de ecoar o valor.
+                        if (rawQuantity.trim() != '' && quantity === null) {
                             return int.autocomplete([
                                 {
-                                    name: 'add: 1 | item de exemplo (adicione um item)',
-                                    value: 'add: 1 | item de exemplo'
+                                    name: 'Quantidade inteira: add: 1 | Seu item aqui',
+                                    value: 'add: 1 | Seu item aqui'
+                                }
+                            ]);
+                        }
+
+                        if (quantity === null) {
+                            // Sem quantidade (ou ainda digitando): exemplo com
+                            // inteiro positivo, preservando o item já digitado.
+                            const exampleItem = item.trim() != '' ? item : 'Seu item aqui';
+
+                            return int.autocomplete([
+                                {
+                                    name: `Exemplo: add: 1 | ${exampleItem}`,
+                                    value: `add: 1 | ${exampleItem}`
+                                }
+                            ]);
+                        } else if (item.trim() == '') {
+                            return int.autocomplete([
+                                {
+                                    name: `add: ${quantity} | Seu item aqui`,
+                                    value: `add: ${quantity} |`
                                 }
                             ]);
                         } else {
-                            let action = similaritySearch(value.split(' ')[0], ['add', 'del', 'mod']).bestMatch.value;
-
-                            if (action == 'add') {
-                                let quantity = '';
-                                try {
-                                    quantity = value.split(':')[1].split('|')[0].trim();
-                                } catch (err) {
-                                    quantity = '';
+                            return int.autocomplete([
+                                {
+                                    name: `add: ${quantity} | ${item}`,
+                                    value: `add: ${quantity} | ${item}`
                                 }
-
-                                let item = '';
-                                try {
-                                    item = value.split('|')[1].trim();
-                                } catch (err) {
-                                    item = '';
-                                }
-
-                                if ((quantity == '' || isNaN(Number(quantity))) && item.trim() == '') {
-                                    return int.autocomplete([
-                                        {
-                                            name: 'Exemplo: add: 0 | Seu item aqui',
-                                            value: 'add: 0 | Seu item aqui'
-                                        }
-                                    ]);
-                                } else if (!isNaN(Number(quantity)) && item.trim() == '') {
-                                    return int.autocomplete([
-                                        {
-                                            name: `add: ${Number(quantity)} | Seu item aqui`,
-                                            value: `add: ${Number(quantity)} |`
-                                        }
-                                    ]);
-                                } else if (!isNaN(Number(quantity)) && item.trim() != '') {
-                                    return int.autocomplete([
-                                        {
-                                            name: `add: ${Number(quantity)} | ${item}`,
-                                            value: `add: ${Number(quantity)} | ${item}`
-                                        }
-                                    ]);
-                                } else {
-                                    return int.autocomplete([]);
-                                }
-                            } else if (action == 'del') {
-                                //@TODO: Localização
-                                return int.autocomplete([
-                                    {
-                                        name: 'Atributo não encontrado.',
-                                        value: ''
-                                    }
-                                ]);
-                            } else if (action == 'mod') {
-                                return int.autocomplete([
-                                    {
-                                        name: 'Atributo não encontrado.',
-                                        value: ''
-                                    }
-                                ]);
-                            }
+                            ]);
                         }
-                    }
-                } else {
-                    if (sheet.legacy == true) {
-                        sheet = (await migrateLegacySheet(sheet)) ?? sheet;
-                    }
-
-                    let focusedAttribute = sheet.attributes.sections
-                        .find(s => s.name === int.getArgs().get('section').value)
-                        ?.attributes.find(a => a.name === int.getArgs().get('attribute').value);
-
-                    if (!focusedAttribute) {
-                        if (
-                            int.getArgs().get('component_type') &&
-                            int.getArgs().get('component_type').value == Attribute_Type.LIST
-                        ) {
-                            let value = int.getArgs().get('value').value;
-
-                            if (value.trim() == '') {
-                                return int.autocomplete([
-                                    {
-                                        name: 'add: 1 | item de exemplo (adicione um item)',
-                                        value: 'add: 1 | item de exemplo'
-                                    }
-                                ]);
-                            } else {
-                                let action = similaritySearch(value.split(' ')[0], ['add', 'del', 'mod']).bestMatch
-                                    .value;
-
-                                if (action == 'add') {
-                                    let quantity = '';
-                                    try {
-                                        quantity = value.split(':')[1].split('|')[0].trim();
-                                    } catch (err) {
-                                        quantity = '';
-                                    }
-
-                                    let item = '';
-                                    try {
-                                        item = value.split('|')[1].trim();
-                                    } catch (err) {
-                                        item = '';
-                                    }
-
-                                    if ((quantity == '' || isNaN(Number(quantity))) && item.trim() == '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: 'Exemplo: add: 0 | Seu item aqui',
-                                                value: 'add: 0 | Seu item aqui'
-                                            }
-                                        ]);
-                                    } else if (!isNaN(Number(quantity)) && item.trim() == '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: `add: ${Number(quantity)} | Seu item aqui`,
-                                                value: `add: ${Number(quantity)} |`
-                                            }
-                                        ]);
-                                    } else if (!isNaN(Number(quantity)) && item.trim() != '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: `add: ${Number(quantity)} | ${item}`,
-                                                value: `add: ${Number(quantity)} | ${item}`
-                                            }
-                                        ]);
-                                    } else {
-                                        return int.autocomplete([]);
-                                    }
-                                } else if (action == 'del') {
-                                    //@TODO: Localização
-                                    return int.autocomplete([
-                                        {
-                                            name: 'Atributo não encontrado.',
-                                            value: ''
-                                        }
-                                    ]);
-                                } else if (action == 'mod') {
-                                    return int.autocomplete([
-                                        {
-                                            name: 'Atributo não encontrado.',
-                                            value: ''
-                                        }
-                                    ]);
-                                }
-                            }
+                    } else if (action == 'del') {
+                        let item = '';
+                        try {
+                            item = value.split(':')[1].trim();
+                        } catch (err) {
+                            item = '';
                         }
-                    } else {
-                        if (focusedAttribute.type == Attribute_Type.LIST) {
-                            let value = int.getArgs().get('value').value;
 
-                            if (value.trim() == '') {
-                                return int.autocomplete([
-                                    {
-                                        name: 'add: 1 | item de exemplo (adicione um item)',
-                                        value: 'add: 1 | item de exemplo'
-                                    },
-                                    {
-                                        name: 'del: item de exemplo (remova um item)',
-                                        value: 'del: item de exemplo'
-                                    },
-                                    {
-                                        name: 'mod item 1: 2 | item de exemplo (edite um item)',
-                                        value: 'mod item 1: 2 | item de exemplo'
-                                    }
-                                ]);
-                            } else {
-                                let action = similaritySearch(value.split(' ')[0], ['add', 'del', 'mod']).bestMatch
-                                    .value;
+                        if (item.trim() == '') {
+                            let autocompleteItems: { name: string; value: string }[] = [];
+                            for (let i = 0; i < listItems.length && i <= 10; i++) {
+                                autocompleteItems.push({
+                                    name: `del: ${listItems[i].name}`,
+                                    value: `del: ${listItems[i].name}`
+                                });
+                            }
 
-                                if (action == 'add') {
-                                    let quantity = '';
-                                    try {
-                                        quantity = value.split(':')[1].split('|')[0].trim();
-                                    } catch (err) {
-                                        quantity = '';
-                                    }
+                            return int.autocomplete(autocompleteItems);
+                        } else {
+                            let itemSearch = similaritySearch(
+                                item,
+                                listItems.map(i => i.name)
+                            );
 
-                                    let item = '';
-                                    try {
-                                        item = value.split('|')[1].trim();
-                                    } catch (err) {
-                                        item = '';
-                                    }
-
-                                    if ((quantity == '' || isNaN(Number(quantity))) && item.trim() == '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: 'Exemplo: add: 0 | Seu item aqui',
-                                                value: 'add: 0 | Seu item aqui'
-                                            }
-                                        ]);
-                                    } else if (!isNaN(Number(quantity)) && item.trim() == '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: `add: ${Number(quantity)} | Seu item aqui`,
-                                                value: `add: ${Number(quantity)} |`
-                                            }
-                                        ]);
-                                    } else if (!isNaN(Number(quantity)) && item.trim() != '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: `add: ${Number(quantity)} | ${item}`,
-                                                value: `add: ${Number(quantity)} | ${item}`
-                                            }
-                                        ]);
-                                    } else {
-                                        return int.autocomplete([]);
-                                    }
-                                } else if (action == 'del') {
-                                    let item = '';
-                                    try {
-                                        item = value.split(':')[1].trim();
-                                    } catch (err) {
-                                        item = '';
-                                    }
-
-                                    if (item.trim() == '') {
-                                        const items = (
-                                            focusedAttribute.value as unknown as {
-                                                items: Array<{
-                                                    name: string;
-                                                    quantity: number;
-                                                }>;
-                                            }
-                                        ).items;
-
-                                        let autocompleteItems: { name: string; value: string }[] = [];
-                                        for (let i = 0; i < items.length; i++) {
-                                            if (i <= 10) {
-                                                autocompleteItems.push({
-                                                    name: `del: ${items[i].name}`,
-                                                    value: `del: ${items[i].name}`
-                                                });
-                                            } else {
-                                                break;
-                                            }
-                                        }
-
-                                        return int.autocomplete(autocompleteItems);
-                                    } else {
-                                        const items = (
-                                            focusedAttribute.value as unknown as {
-                                                items: Array<{
-                                                    name: string;
-                                                    quantity: number;
-                                                }>;
-                                            }
-                                        ).items;
-
-                                        let itemSearch = similaritySearch(
-                                            item,
-                                            items.map(i => i.name)
-                                        );
-
-                                        let autocompleteItems: { name: string; value: string }[] = [];
-                                        for (let i = 0; i < 10; i++) {
-                                            if (itemSearch.allMatches[i]) {
-                                                autocompleteItems.push({
-                                                    name: `del: ${itemSearch.allMatches[i].value}`,
-                                                    value: `del: ${itemSearch.allMatches[i].value}`
-                                                });
-                                            }
-                                        }
-
-                                        return int.autocomplete(autocompleteItems);
-                                    }
-                                } else if (action == 'mod') {
-                                    let index = '';
-                                    try {
-                                        index = value.split('mod item')[1].split(':')[0].trim();
-                                    } catch (err) {
-                                        index = '';
-                                    }
-
-                                    let quantity = '';
-                                    try {
-                                        quantity = value.split(':')[1].trim().split('|')[0].trim();
-                                    } catch (err) {
-                                        quantity = '';
-                                    }
-
-                                    let item = '';
-                                    try {
-                                        item = value.split('|')[1].trim();
-                                    } catch (err) {
-                                        item = '';
-                                    }
-
-                                    if (
-                                        (index == '' || isNaN(Number(index))) &&
-                                        (quantity == '' || isNaN(Number(quantity))) &&
-                                        item.trim() == ''
-                                    ) {
-                                        const items = (
-                                            focusedAttribute.value as unknown as {
-                                                items: Array<{
-                                                    name: string;
-                                                    quantity: number;
-                                                }>;
-                                            }
-                                        ).items;
-
-                                        let autocompleteItems: { name: string; value: string }[] = [];
-
-                                        for (let i = 0; i < items.length; i++) {
-                                            if (i <= 10) {
-                                                let attribute = items[i];
-
-                                                if (attribute) {
-                                                    autocompleteItems.push({
-                                                        name: `mod item ${i + 1}: ${attribute.quantity} | ${
-                                                            attribute.name
-                                                        }`,
-                                                        value: `mod item ${i + 1}: ${attribute.quantity} | ${
-                                                            attribute.name
-                                                        }`
-                                                    });
-                                                }
-                                            } else {
-                                                break;
-                                            }
-                                        }
-
-                                        return int.autocomplete(autocompleteItems);
-                                    } else if (
-                                        !isNaN(Number(index)) &&
-                                        (quantity == '' || isNaN(Number(quantity))) &&
-                                        item.trim() == ''
-                                    ) {
-                                        const items = (
-                                            focusedAttribute.value as unknown as {
-                                                items: Array<{
-                                                    name: string;
-                                                    quantity: number;
-                                                }>;
-                                            }
-                                        ).items;
-
-                                        const attribute = items[Number(index) - 1];
-
-                                        return int.autocomplete([
-                                            {
-                                                name: `mod item ${Number(index)}: ${Number(attribute.quantity)} | ${
-                                                    attribute.name
-                                                }`,
-                                                value: `mod item ${Number(index)}: ${Number(attribute.quantity)} | ${
-                                                    attribute.name
-                                                }`
-                                            }
-                                        ]);
-                                    } else if (!isNaN(Number(index)) && !isNaN(Number(quantity)) && item.trim() == '') {
-                                        const items = (
-                                            focusedAttribute.value as unknown as {
-                                                items: Array<{
-                                                    name: string;
-                                                    quantity: number;
-                                                }>;
-                                            }
-                                        ).items;
-
-                                        const attribute = items[Number(index) - 1];
-
-                                        return int.autocomplete([
-                                            {
-                                                name: `mod item ${Number(index)}: ${Number(quantity)} | ${
-                                                    attribute.name
-                                                }`,
-                                                value: `mod item ${Number(index)}: ${Number(quantity)} | ${
-                                                    attribute.name
-                                                }`
-                                            }
-                                        ]);
-                                    } else if (!isNaN(Number(index)) && !isNaN(Number(quantity)) && item.trim() != '') {
-                                        return int.autocomplete([
-                                            {
-                                                name: `mod item ${Number(index)}: ${Number(quantity)} | ${item}`,
-                                                value: `mod item ${Number(index)}: ${Number(quantity)} | ${item}`
-                                            }
-                                        ]);
-                                    } else {
-                                        return int.autocomplete([]);
-                                    }
+                            let autocompleteItems: { name: string; value: string }[] = [];
+                            for (let i = 0; i < 10; i++) {
+                                if (itemSearch.allMatches[i]) {
+                                    autocompleteItems.push({
+                                        name: `del: ${itemSearch.allMatches[i].value}`,
+                                        value: `del: ${itemSearch.allMatches[i].value}`
+                                    });
                                 }
                             }
-                        } else if (focusedAttribute.type == Attribute_Type.BAR) {
-                            const attributeValue = focusedAttribute.value as unknown as {
-                                actual: number;
-                                max: number;
-                                min: number;
-                                step: number;
-                            };
 
-                            if (attributeValue.actual == undefined) {
-                                return int.autocomplete([
-                                    {
-                                        name: 'Exemplo: 50/100',
-                                        value: '50/100'
-                                    }
-                                ]);
-                            } else {
-                                let value = int.getArgs().get('value').value;
-
-                                if (value.trim() == '') {
-                                    return int.autocomplete([
-                                        {
-                                            name: `+${attributeValue.step}`,
-                                            value: `+${attributeValue.step}`
-                                        },
-                                        {
-                                            name: `-${attributeValue.step}`,
-                                            value: `-${attributeValue.step}`
-                                        },
-                                        {
-                                            name: 'Exemplo: 10/100',
-                                            value: '10/100'
-                                        }
-                                    ]);
-                                } else {
-                                    let action = value[0];
-                                    let modifier = value.replace(action, '').trim();
-
-                                    if (['+', '-'].includes(value[0])) {
-                                        if (action == '+') {
-                                            return int.autocomplete([
-                                                {
-                                                    name: `${attributeValue.actual + Number(modifier)}/${
-                                                        attributeValue.max
-                                                    }`,
-                                                    value: `${attributeValue.actual + Number(modifier)}/${
-                                                        attributeValue.max
-                                                    }`
-                                                }
-                                            ]);
-                                        } else if (action == '-') {
-                                            return int.autocomplete([
-                                                {
-                                                    name: `${attributeValue.actual - Number(modifier)}/${
-                                                        attributeValue.max
-                                                    }`,
-                                                    value: `${attributeValue.actual - Number(modifier)}/${
-                                                        attributeValue.max
-                                                    }`
-                                                }
-                                            ]);
-                                        }
-                                    } else if (value.search('/') != -1) {
-                                        return int.autocomplete([
-                                            {
-                                                name: `${value}`,
-                                                value: `${value}`
-                                            }
-                                        ]);
-                                    } else {
-                                        return int.autocomplete([
-                                            {
-                                                name: `+${attributeValue.step}`,
-                                                value: `+${attributeValue.step}`
-                                            },
-                                            {
-                                                name: `-${attributeValue.step}`,
-                                                value: `-${attributeValue.step}`
-                                            },
-                                            {
-                                                name: 'Exemplo: 10/100',
-                                                value: '10/100'
-                                            }
-                                        ]);
-                                    }
-                                }
-                            }
+                            return int.autocomplete(autocompleteItems);
                         }
-                    }
-                }
-            } else {
-                int.autocomplete([]);
-            }
-        } else if (focused.name === 'position') {
-            if (int.getArgs().get('sheet_name')) {
-                let sheet = await SheetController.getByUserIdAndSheetName(
-                    int.kami_user?.id!,
-                    int.getArgs().get('sheet_name').value
-                );
+                    } else if (action == 'mod') {
+                        let rawIndex = '';
+                        try {
+                            rawIndex = value.split('mod item')[1].split(':')[0].trim();
+                        } catch (err) {
+                            rawIndex = '';
+                        }
 
-                if (!sheet) {
-                    return int.autocomplete([]);
-                } else {
-                    if (sheet.legacy == true) {
-                        sheet = (await migrateLegacySheet(sheet)) ?? sheet;
-                    }
+                        let rawQuantity = '';
+                        try {
+                            rawQuantity = value.split(':')[1].split('|')[0];
+                        } catch (err) {
+                            rawQuantity = '';
+                        }
 
-                    let section = sheet.attributes.sections.find(s => s.name === int.getArgs().get('section').value);
+                        let item = '';
+                        try {
+                            item = value.split('|')[1].trim();
+                        } catch (err) {
+                            item = '';
+                        }
 
-                    if (!section) {
+                        const index = parseListQuantity(rawIndex);
+                        const quantity = parseListQuantity(rawQuantity);
+
+                        // Quantidade digitada inválida: só sugere o formato certo.
+                        if (rawQuantity.trim() != '' && quantity === null) {
+                            return int.autocomplete([
+                                {
+                                    name: 'Quantidade inteira: mod item 1: 1 | Elixir',
+                                    value: 'mod item 1: 1 | Elixir'
+                                }
+                            ]);
+                        }
+
+                        if (index === null && quantity === null && item.trim() == '') {
+                            let autocompleteItems: { name: string; value: string }[] = [];
+
+                            for (let i = 0; i < listItems.length && i <= 10; i++) {
+                                let listItem = listItems[i];
+
+                                if (listItem) {
+                                    autocompleteItems.push({
+                                        name: `mod item ${i + 1}: ${listItem.quantity} | ${listItem.name}`,
+                                        value: `mod item ${i + 1}: ${listItem.quantity} | ${listItem.name}`
+                                    });
+                                }
+                            }
+
+                            return int.autocomplete(autocompleteItems);
+                        } else if (index !== null && quantity === null && item.trim() == '') {
+                            const listItem = listItems[index - 1];
+
+                            if (!listItem) {
+                                return int.autocomplete([]);
+                            }
+
+                            return int.autocomplete([
+                                {
+                                    name: `mod item ${index}: ${Number(listItem.quantity)} | ${listItem.name}`,
+                                    value: `mod item ${index}: ${Number(listItem.quantity)} | ${listItem.name}`
+                                }
+                            ]);
+                        } else if (index !== null && quantity !== null && item.trim() == '') {
+                            const listItem = listItems[index - 1];
+
+                            if (!listItem) {
+                                return int.autocomplete([]);
+                            }
+
+                            return int.autocomplete([
+                                {
+                                    name: `mod item ${index}: ${quantity} | ${listItem.name}`,
+                                    value: `mod item ${index}: ${quantity} | ${listItem.name}`
+                                }
+                            ]);
+                        } else if (index !== null && quantity !== null && item.trim() != '') {
+                            return int.autocomplete([
+                                {
+                                    name: `mod item ${index}: ${quantity} | ${item}`,
+                                    value: `mod item ${index}: ${quantity} | ${item}`
+                                }
+                            ]);
+                        }
+
                         return int.autocomplete([]);
-                    } else {
-                        let attribute = section.attributes.find(a => a.name === int.getArgs().get('attribute').value);
-
-                        if (attribute) {
-                            if (focused.value == '') {
-                                let precedingAttribute = section.attributes.find(
-                                    a => a.position == attribute.position - 1
-                                );
-                                let nextAttribute = section.attributes.find(a => a.position == attribute.position + 1);
-
-                                let autocompleteItems: { name: string; value: string }[] = [];
-
-                                if (precedingAttribute) {
-                                    autocompleteItems.push({
-                                        name: `Antes: ${precedingAttribute.name} | ${precedingAttribute.position}`,
-                                        value: `${precedingAttribute.position}`
-                                    });
-                                }
-
-                                autocompleteItems.push({
-                                    name: `Atual: ${attribute.name} | ${attribute.position}`,
-                                    value: `${attribute.position}`
-                                });
-
-                                if (nextAttribute) {
-                                    autocompleteItems.push({
-                                        name: `Depois: ${nextAttribute.name} | ${nextAttribute.position}`,
-                                        value: `${nextAttribute.position}`
-                                    });
-                                }
-
-                                int.autocomplete(autocompleteItems);
-                            } else {
-                                let position = Number(int.getArgs().get('position').value);
-
-                                let precedingAttribute = section.attributes.find(a => a.position == position - 1);
-                                let atPositionAttribute = section.attributes.find(a => a.position == Number(position));
-                                let nextAttribute = section.attributes.find(a => a.position == position + 1);
-
-                                let autocompleteItems: { name: string; value: string }[] = [];
-
-                                autocompleteItems.push({
-                                    name: `Atual: ${attribute.name} | ${attribute.position}`,
-                                    value: `${attribute.position}`
-                                });
-
-                                if (precedingAttribute) {
-                                    autocompleteItems.push({
-                                        name: `Antes: ${precedingAttribute.name} | ${precedingAttribute.position}`,
-                                        value: `${precedingAttribute.position}`
-                                    });
-                                }
-
-                                if (atPositionAttribute) {
-                                    autocompleteItems.push({
-                                        name: `Na posição: ${atPositionAttribute.name} | ${atPositionAttribute.position}`,
-                                        value: `${atPositionAttribute.position}`
-                                    });
-                                }
-
-                                if (nextAttribute) {
-                                    autocompleteItems.push({
-                                        name: `Depois: ${nextAttribute.name} | ${nextAttribute.position}`,
-                                        value: `${nextAttribute.position}`
-                                    });
-                                }
-
-                                int.autocomplete(autocompleteItems);
-                            }
-                        }
                     }
+
+                    return int.autocomplete([]);
                 }
-            } else {
-                int.autocomplete([]);
+
+                if (focusedType === Attribute_Type.BAR) {
+                    const attributeValue = focusedAttribute.value as unknown as {
+                        actual: number;
+                        max: number;
+                        min: number;
+                        step: number;
+                    };
+
+                    if (!attributeValue || attributeValue.actual == undefined) {
+                        return int.autocomplete([
+                            {
+                                name: 'Exemplo: 50/100',
+                                value: '50/100'
+                            }
+                        ]);
+                    }
+
+                    let value = int.getArgs().get('value').value;
+
+                    const rawStep = Number(attributeValue.step);
+                    const step = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
+                    const actual = Number(attributeValue.actual);
+
+                    if (value.trim() == '') {
+                        return int.autocomplete([
+                            {
+                                name: `+${step}`,
+                                value: `+${step}`
+                            },
+                            {
+                                name: `-${step}`,
+                                value: `-${step}`
+                            },
+                            {
+                                name: 'Exemplo: 10/100',
+                                value: '10/100'
+                            }
+                        ]);
+                    }
+
+                    let action = value[0];
+                    let modifier = normalizeDecimal(value.replace(action, ''));
+
+                    if (['+', '-'].includes(action)) {
+                        const amount = Number(modifier);
+
+                        if (!isNaN(amount)) {
+                            const projected = action === '+' ? actual + amount : actual - amount;
+
+                            return int.autocomplete([
+                                {
+                                    name: `${projected}/${attributeValue.max}`,
+                                    value: `${projected}/${attributeValue.max}`
+                                }
+                            ]);
+                        }
+                    } else if (value.search('/') != -1) {
+                        return int.autocomplete([
+                            {
+                                name: `${value}`,
+                                value: `${value}`
+                            }
+                        ]);
+                    }
+
+                    return int.autocomplete([
+                        {
+                            name: `+${step}`,
+                            value: `+${step}`
+                        },
+                        {
+                            name: `-${step}`,
+                            value: `-${step}`
+                        },
+                        {
+                            name: 'Exemplo: 10/100',
+                            value: '10/100'
+                        }
+                    ]);
+                }
+
+                return int.autocomplete([]);
+            }
+        } catch (err) {
+            logger.error(err, { event: 'sheet.autocomplete.error' });
+
+            try {
+                await int.autocomplete([]);
+            } catch {
+                // A resposta pode já ter sido enviada; autocomplete nunca lança.
             }
         }
     }

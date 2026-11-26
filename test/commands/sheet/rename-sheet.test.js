@@ -92,7 +92,9 @@ describe('/rename_sheet', () => {
             })
         );
 
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('O nome da ficha atual é igual ao novo nome') })
+        );
     });
 
     it('nome ja usado responde already-exists', async () => {

@@ -54,7 +54,9 @@ describe('/answer (owner-only)', () => {
             expect.objectContaining({ body: expect.objectContaining({ recipient_id: '888888888888888888' }) })
         );
         expect(mockRest.post).toHaveBeenCalledTimes(2);
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Resposta enviada com sucesso') })
+        );
     });
 
     it('nao-owner recebe owner-only sem enviar DM', async () => {
@@ -73,6 +75,8 @@ describe('/answer (owner-only)', () => {
         expect(res.status).toBe(200);
         expect(res.body.data.flags).toBe(InteractionResponseFlags.EPHEMERAL);
         expect(mockRest.post).not.toHaveBeenCalled();
-        expect(lastWebhookBody(mockRest)).toEqual(expect.objectContaining({ content: expect.any(String) }));
+        expect(lastWebhookBody(mockRest)).toEqual(
+            expect.objectContaining({ content: expect.stringContaining('Você não tem permissão para usar este comando') })
+        );
     });
 });
