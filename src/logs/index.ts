@@ -99,7 +99,7 @@ export default class Logger {
                     .setFooter({
                         text: `Registrado em: ${DateTime.now()
                             .setZone('America/Sao_Paulo')
-                            .toFormat('dd/MM/y | HH:mm:ss ')} (GMT -3)`
+                            .toFormat('dd/MM/y | HH:mm:ss ')} (GMT -3) | ${config.INSTANCE_NAME}`
                     }),
                 level === 'ERROR'
             ).catch(() => undefined);
@@ -199,7 +199,11 @@ export default class Logger {
             .setDescription('**Args:**\n' + '`' + details.args.slice(0, 4000) + '`')
             .addFields({ name: 'Idioma: ', value: '`' + language + '`', inline: true })
             .setFooter({
-                text: 'Executado em: ' + executionDate.toFormat('dd/MM/y | HH:mm:ss ') + '(GMT -3)'
+                text:
+                    'Executado em: ' +
+                    executionDate.toFormat('dd/MM/y | HH:mm:ss ') +
+                    '(GMT -3) | ' +
+                    config.INSTANCE_NAME
             })
             .setColor(parseInt(config.EMBED_COLOR));
 

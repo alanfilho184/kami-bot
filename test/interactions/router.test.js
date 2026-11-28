@@ -9,12 +9,15 @@ const app = appModule.default;
 const { ready } = appModule;
 const rest = require('../../src/configs/rest').default;
 const db = require('../../src/configs/database').default;
+const logger = require('../../src/configs/logger').default;
+const commands = require('../../src/commands').default;
 const {
     lastWebhookBody,
     setupDefaultDbMocks,
     setupDefaultRestMocks
 } = require('../helpers/mock-factories');
 const {
+    buildAutocompleteInteraction,
     buildCommandInteraction,
     buildComponentInteraction,
     postCommandAndWaitReply,
@@ -144,5 +147,106 @@ describe('Rota POST /interactions', () => {
 
         expect(res.status).toBe(200);
         expect(res.body.type).toBe(InteractionResponseType.DEFERRED_UPDATE_MESSAGE);
+    });
+
+    it('autocomplete com handler que lança responde escolhas vazias em vez de 500', async () => {
+        commands.set('__test_autocomplete_throw', {
+            commandNames: { 'en-us': '__test_autocomplete_throw', 'pt-br': '__test_autocomplete_throw' },
+            autocomplete: async () => {
+                throw new Error('autocomplete boom');
+            }
+        });
+
+        const errorSpy = jest.spyOn(logger, 'error');
+
+        try {
+            const res = await postSignedInteraction(
+                app,
+                buildAutocompleteInteraction({
+                    name: '__test_autocomplete_throw',
+                    focusedOption: { name: 'query', type: 3, value: 'Te' }
+                })
+            );
+
+            expect(res.status).toBe(200);
+            expect(res.body.type).toBe(8);
+            expect(res.body.data.choices).toEqual([]);
+            expect(errorSpy).toHaveBeenCalledWith(
+                expect.any(Error),
+                expect.objectContaining({ event: 'discord.autocomplete.error' })
+            );
+        } finally {
+            errorSpy.mockRestore();
+            commands.delete('__test_autocomplete_throw');
+        }
+    });
+
+    it('autocomplete de comando desconhecido responde escolhas vazias', async () => {
+        const res = await postSignedInteraction(
+            app,
+            buildAutocompleteInteraction({
+                name: '__test_unknown_autocomplete',
+                focusedOption: { name: 'query', type: 3, value: 'Te' }
+            })
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.type).toBe(8);
+        expect(res.body.data.choices).toEqual([]);
+    });
+
+    it('autocomplete de comando sem metodo responde escolhas vazias', async () => {
+        commands.set('__test_autocomplete_missing', {
+            commandNames: { 'en-us': '__test_autocomplete_missing', 'pt-br': '__test_autocomplete_missing' }
+        });
+
+        try {
+            const res = await postSignedInteraction(
+                app,
+                buildAutocompleteInteraction({
+                    name: '__test_autocomplete_missing',
+                    focusedOption: { name: 'query', type: 3, value: 'Te' }
+                })
+            );
+
+            expect(res.status).toBe(200);
+            expect(res.body.type).toBe(8);
+            expect(res.body.data.choices).toEqual([]);
+        } finally {
+            commands.delete('__test_autocomplete_missing');
+        }
+    });
+
+    it('autocomplete que responde e depois lança não duplica a resposta', async () => {
+        commands.set('__test_autocomplete_throw_after', {
+            commandNames: { 'en-us': '__test_autocomplete_throw_after', 'pt-br': '__test_autocomplete_throw_after' },
+            autocomplete: async int => {
+                await int.autocomplete([{ name: 'Sugestão', value: 'sugestao' }]);
+                throw new Error('boom after response');
+            }
+        });
+
+        const errorSpy = jest.spyOn(logger, 'error');
+
+        try {
+            const res = await postSignedInteraction(
+                app,
+                buildAutocompleteInteraction({
+                    name: '__test_autocomplete_throw_after',
+                    focusedOption: { name: 'query', type: 3, value: 'Te' }
+                })
+            );
+
+            expect(res.status).toBe(200);
+            expect(res.body.type).toBe(8);
+            expect(res.body.data.choices).toEqual([{ name: 'Sugestão', value: 'sugestao' }]);
+            expect(errorSpy).toHaveBeenCalledWith(
+                expect.any(Error),
+                expect.objectContaining({ event: 'discord.autocomplete.error' })
+            );
+        } finally {
+            errorSpy.mockRestore();
+            commands.delete('__test_autocomplete_throw_after');
+        }
     });
 });

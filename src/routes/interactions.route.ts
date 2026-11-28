@@ -322,21 +322,36 @@ router.post('/interactions', async (req: Request, res: Response) => {
         const command = commands.get(int.data.name);
 
         if (!command) {
-            return logger.error(`Command "${int.data.name}" not found in autocomplete interaction`, {
+            logger.error(`Command "${int.data.name}" not found in autocomplete interaction`, {
                 event: 'discord.autocomplete.error',
                 action: int.data.name
             });
+        } else if (!command.autocomplete) {
+            logger.error(
+                `Command "${command.commandNames[Available_Languages['en-us']]}" does not have an autocomplete method`,
+                {
+                    event: 'discord.autocomplete.error',
+                    action: command.commandNames[Available_Languages['en-us']]
+                }
+            );
         } else {
-            if (command.autocomplete) {
+            try {
                 await command.autocomplete(int, int.language);
-            } else {
-                return logger.error(
-                    `Command "${command.commandNames[Available_Languages['en-us']]}" does not have an autocomplete method`,
-                    {
-                        event: 'discord.autocomplete.error',
-                        action: command.commandNames[Available_Languages['en-us']]
-                    }
-                );
+            } catch (err) {
+                logger.error(err, {
+                    event: 'discord.autocomplete.error',
+                    action: command.commandNames[Available_Languages['en-us']]
+                });
+            }
+        }
+
+        // Todo caminho de autocomplete precisa de resposta válida; sem isso o
+        // Discord marca a interação como não respondida.
+        if (!res.headersSent) {
+            try {
+                await int.autocomplete([]);
+            } catch {
+                // A resposta pode já ter sido enviada; nada mais a fazer.
             }
         }
     }

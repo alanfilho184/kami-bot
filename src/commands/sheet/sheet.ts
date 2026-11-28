@@ -329,9 +329,16 @@ export default {
     },
     async autocomplete(int: Interaction, language: Available_Languages) {
         try {
-            let focused = int.data.options?.find(arg => arg.focused === true);
+            const focused = int.data.options?.find(arg => arg.focused === true);
 
             if (!focused || !focused.name) {
+                return int.autocomplete([]);
+            }
+
+            const isSheetField = focused.name === 'sheet_name' || focused.name === 'nome_da_ficha';
+
+            // Sem ficha escolhida, nenhum outro campo tem o que sugerir.
+            if (!isSheetField && !int.getArgs().get('sheet_name')) {
                 return int.autocomplete([]);
             }
 
@@ -440,7 +447,14 @@ export default {
                             sheet = (await migrateLegacySheet(sheet)) ?? sheet;
                         }
 
-                        let section = sheet.attributes.sections.find(s => s.name === int.getArgs().get('section').value);
+                        const sectionName = int.getArgs().get('section')?.value;
+
+                        // Sem seção escolhida não há atributos para sugerir.
+                        if (!sectionName) {
+                            return int.autocomplete([]);
+                        }
+
+                        const section = sheet.attributes.sections.find(s => s.name === sectionName);
 
                         if (!section) {
                             return int.autocomplete([]);
@@ -508,14 +522,19 @@ export default {
                 const sectionName = int.getArgs().get('section')?.value ?? '';
                 const attributeName = int.getArgs().get('attribute')?.value ?? '';
 
+                // Sem seção e atributo definidos não há tipo para sugerir valor.
+                if (!sectionName || !attributeName) {
+                    return int.autocomplete([]);
+                }
+
                 // Seção especial ou atributo status/tabela só editam no site.
                 if (getEditBlock(sheet, sectionName, attributeName).blocked) {
                     return int.autocomplete([]);
                 }
 
                 const focusedAttribute = sheet.attributes.sections
-                    .find(s => s.name === int.getArgs().get('section').value)
-                    ?.attributes.find(a => a.name === int.getArgs().get('attribute').value);
+                    .find(s => s.name === sectionName)
+                    ?.attributes.find(a => a.name === attributeName);
 
                 if (!focusedAttribute) {
                     return int.autocomplete([]);
@@ -813,6 +832,9 @@ export default {
                     ]);
                 }
 
+                return int.autocomplete([]);
+            } else {
+                // Campo sem sugestões próprias: responde vazio para não deixar a interação pendente.
                 return int.autocomplete([]);
             }
         } catch (err) {

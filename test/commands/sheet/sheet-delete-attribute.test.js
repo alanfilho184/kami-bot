@@ -9,6 +9,7 @@ const app = appModule.default;
 const { ready } = appModule;
 const rest = require('../../../src/configs/rest').default;
 const db = require('../../../src/configs/database').default;
+const logger = require('../../../src/configs/logger').default;
 const sheetNameCache = require('../../../src/resources/cache/sheet-name.cache').default;
 const SheetServices = require('../../../src/services/sheet.services').default;
 const {
@@ -533,5 +534,28 @@ describe('/sheet_delete_attribute autocomplete pt-br e vazio', () => {
 
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('Força');
+    });
+
+    it('attribute sem section responde vazio sem logar erro', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+        const errorSpy = jest.spyOn(logger, 'error');
+
+        try {
+            const res = await postSignedInteraction(
+                app,
+                buildAutocompleteInteraction({
+                    name: 'sheet_delete_attribute',
+                    focusedOption: { name: 'attribute', type: 3, value: 'Fo' },
+                    options: [{ name: 'sheet_name', type: 3, value: 'Test Sheet' }]
+                })
+            );
+
+            expect(res.status).toBe(200);
+            expect(res.body.type).toBe(8);
+            expect(res.body.data.choices).toEqual([]);
+            expect(errorSpy).not.toHaveBeenCalled();
+        } finally {
+            errorSpy.mockRestore();
+        }
     });
 });

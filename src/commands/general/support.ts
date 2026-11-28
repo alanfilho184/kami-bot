@@ -62,7 +62,8 @@ export default {
                 text:
                     'Mensagem recebida em: ' +
                     DateTime.now().setZone('America/Fortaleza').toFormat('dd/MM/y | HH:mm:ss ') +
-                    '(GMT -3)'
+                    '(GMT -3) | ' +
+                    config.INSTANCE_NAME
             });
 
         const res = (await rest.post(Routes.channelMessages(`${config.LOG_CHANNEL_ID.channel_id}`), {

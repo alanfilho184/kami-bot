@@ -194,7 +194,19 @@ export default {
         });
     },
     async autocomplete(int: Interaction, language: Available_Languages) {
-        let focused = int.data.options!.filter(arg => arg.focused === true)[0];
+        const focused = int.data.options?.find(arg => arg.focused === true);
+
+        if (!focused || !focused.name) {
+            return int.autocomplete([]);
+        }
+
+        const sheetName = int.getArgs().get('sheet_name')?.value ?? int.getArgs().get('nome_da_ficha')?.value;
+        const isSheetField = focused.name === 'sheet_name' || focused.name === 'nome_da_ficha';
+
+        // Sem ficha escolhida, nenhum outro campo tem o que sugerir.
+        if (!isSheetField && !sheetName) {
+            return int.autocomplete([]);
+        }
 
         if (focused.name === 'sheet_name' || focused.name === 'nome_da_ficha') {
             const sheets = sheetNameCache.get(int.kami_user?.id!);
@@ -220,11 +232,8 @@ export default {
                 int.autocomplete([]);
             }
         } else if (focused.name === 'section' || focused.name === 'secao') {
-            if (int.getArgs().get('sheet_name')) {
-                let sheet = await SheetController.getByUserIdAndSheetName(
-                    int.kami_user?.id!,
-                    int.getArgs().get('sheet_name').value
-                );
+            if (sheetName) {
+                let sheet = await SheetController.getByUserIdAndSheetName(int.kami_user?.id!, sheetName);
 
                 if (!sheet) {
                     return int.autocomplete([]);
@@ -262,6 +271,9 @@ export default {
             } else {
                 int.autocomplete([]);
             }
+        } else {
+            // Campo sem sugestões próprias: responde vazio para não deixar a interação pendente.
+            return int.autocomplete([]);
         }
     }
 };

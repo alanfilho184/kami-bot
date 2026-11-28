@@ -9,6 +9,7 @@ const app = appModule.default;
 const { ready } = appModule;
 const rest = require('../../../src/configs/rest').default;
 const db = require('../../../src/configs/database').default;
+const logger = require('../../../src/configs/logger').default;
 const sheetNameCache = require('../../../src/resources/cache/sheet-name.cache').default;
 const {
     fakeSheetRow,
@@ -957,7 +958,62 @@ describe('/sheet autocomplete value (LIST/BAR existentes)', () => {
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body.data.choices)).toContain('50/100');
     });
+});
 
+describe('/sheet autocomplete com ficha e campos incompletos', () => {
+    const expectEmptyWithoutError = async payload => {
+        const errorSpy = jest.spyOn(logger, 'error');
+
+        try {
+            const res = await postSignedInteraction(app, payload);
+
+            expect(res.status).toBe(200);
+            expect(res.body.type).toBe(8);
+            expect(res.body.data.choices).toEqual([]);
+            expect(errorSpy).not.toHaveBeenCalled();
+        } finally {
+            errorSpy.mockRestore();
+        }
+    };
+
+    it('value sem attribute responde vazio (caso do erro de producao)', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+
+        await expectEmptyWithoutError(
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'value', type: 3, value: 'add: 1 | Poção' },
+                options: [
+                    { name: 'sheet_name', type: 3, value: 'Test Sheet' },
+                    { name: 'section', type: 3, value: 'Atributos' }
+                ]
+            })
+        );
+    });
+
+    it('value sem section e attribute responde vazio', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+
+        await expectEmptyWithoutError(
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'value', type: 3, value: 'add: 1 | Poção' },
+                options: [{ name: 'sheet_name', type: 3, value: 'Test Sheet' }]
+            })
+        );
+    });
+
+    it('attribute sem section responde vazio', async () => {
+        mockDb.sheets.findFirst.mockResolvedValue(sheetWithSection());
+
+        await expectEmptyWithoutError(
+            buildAutocompleteInteraction({
+                name: 'sheet',
+                focusedOption: { name: 'attribute', type: 3, value: 'Fo' },
+                options: [{ name: 'sheet_name', type: 3, value: 'Test Sheet' }]
+            })
+        );
+    });
 });
 
 describe('/sheet confirmacao com nome invalido e falhas de rede', () => {

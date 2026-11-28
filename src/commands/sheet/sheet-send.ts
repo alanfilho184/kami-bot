@@ -1065,13 +1065,20 @@ export default {
         }
     },
     autocomplete(int: Interaction, language: Available_Languages) {
+        const focused = int.data.options?.find(arg => arg.focused === true);
+
+        // Só o campo da ficha tem sugestões; qualquer outro campo responde vazio.
+        if (!focused || !focused.name || (focused.name !== 'sheet_name' && focused.name !== 'nome_da_ficha')) {
+            return int.autocomplete([]);
+        }
+
         const sheets = sheetNameCache.get(int.kami_user?.id!);
 
         if (sheets) {
             let sheetNames: Set<string> = new Set();
             let sheetsNamesArray: { name: string; value: string }[] = [];
 
-            let search = similaritySearch(int.getArgs().get('sheet_name').value, sheets);
+            let search = similaritySearch(focused.value, sheets);
 
             for (let s = 0; s < 6; s++) {
                 if (sheetNames.size <= 6 && search.allMatches[s]) {
