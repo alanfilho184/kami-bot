@@ -1,4 +1,4 @@
-import { EmbedBuilder, ButtonBuilder } from '@discordjs/builders';
+import { EmbedBuilder, ButtonBuilder, embedLength } from '@discordjs/builders';
 import { diceRoller, formatDiceEmbedOutput, validateDiceString } from '../../resources/utils/dice-roller';
 import { buildEmbedFooter } from '../../resources/utils/embed-footer';
 import { d1_100 } from '../../resources/assets/assets';
@@ -78,33 +78,48 @@ export default {
             return int.reply({ content: localization(language, 'roll|invalid-dice') });
         }
 
-        let diceEmbed = formatDiceEmbedOutput(diceResult);
+        let diceEmbed: EmbedBuilder;
+        let rollAgainButton: ButtonBuilder;
 
-        diceEmbed.setTitle(
-            localization(language, 'roll|title', [
-                { replace: '$user$', value: int.user.preferred_nick },
-                { replace: '$dice$', value: dice }
-            ])
-        );
+        try {
+            diceEmbed = formatDiceEmbedOutput(diceResult);
 
-        diceEmbed.setColor(parseInt(config.EMBED_COLOR));
-        diceEmbed.setTimestamp(Date.now());
-        diceEmbed.setFooter({
-            text: buildEmbedFooter()
-        });
+            diceEmbed.setTitle(
+                localization(language, 'roll|title', [
+                    { replace: '$user$', value: int.user.preferred_nick },
+                    { replace: '$dice$', value: dice }
+                ])
+            );
 
-        const finalResult = diceResult.final;
-        const roundedFinal =
-            typeof finalResult === 'number' && Number.isFinite(finalResult) ? Math.round(finalResult) : null;
+            diceEmbed.setColor(parseInt(config.EMBED_COLOR));
+            diceEmbed.setTimestamp(Date.now());
+            diceEmbed.setFooter({
+                text: buildEmbedFooter()
+            });
 
-        if (roundedFinal !== null && roundedFinal >= 1 && roundedFinal <= 100) {
-            diceEmbed.setThumbnail(d1_100[roundedFinal]);
+            const finalResult = diceResult.final;
+            const roundedFinal =
+                typeof finalResult === 'number' && Number.isFinite(finalResult) ? Math.round(finalResult) : null;
+
+            if (roundedFinal !== null && roundedFinal >= 1 && roundedFinal <= 100) {
+                diceEmbed.setThumbnail(d1_100[roundedFinal]);
+            }
+
+            // Budget total do Discord: 6000 caracteres somando título + descrição +
+            // nomes/valores de fields + texto do footer + nome do autor
+            // (`embedLength` do @discordjs/builders). A descrição sozinha já estoura
+            // em 4096 (ex.: 1000d300), mas título/footer também entram na conta.
+            if (embedLength(diceEmbed.toJSON()) > 6000) {
+                return int.reply({ content: localization(language, 'roll|invalid-dice') });
+            }
+
+            rollAgainButton = new ButtonBuilder();
+            rollAgainButton.setCustomId('roll-again|' + dice);
+            rollAgainButton.setLabel(localization(language, 'roll|roll-again'));
+            rollAgainButton.setStyle(ButtonStyle.Primary);
+        } catch {
+            return int.reply({ content: localization(language, 'roll|invalid-dice') });
         }
-
-        const rollAgainButton = new ButtonBuilder();
-        rollAgainButton.setCustomId('roll-again|' + dice);
-        rollAgainButton.setLabel(localization(language, 'roll|roll-again'));
-        rollAgainButton.setStyle(ButtonStyle.Primary);
 
         await int.reply({
             embeds: [diceEmbed],
